@@ -1,20 +1,24 @@
 import {
-  ensureAuthProfileStore,
+  ensureAuthProfileStoreAsync,
   resolveApiKeyForProfile,
   resolveAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
+import { isMalformedApiKeyInput } from "../../agents/auth-profiles/credential-state.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
-import type { OpenClawConfig } from "../../config/config.js";
+import { formatCliCommand } from "../../cli/command-format.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ProviderNonInteractiveApiKeyResult } from "../../plugins/provider-auth-types.js";
 import type { RuntimeEnv } from "../../runtime.js";
-
-export type NonInteractiveApiKeySource = "flag" | "env" | "profile";
+import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
+import { rejectOnboardingOption } from "../onboard-options.js";
+import type { SecretInputMode } from "../onboard-types.js";
 
 async function resolveApiKeyFromProfiles(params: {
   provider: string;
   cfg: OpenClawConfig;
   agentDir?: string;
 }): Promise<string | null> {
-  const store = ensureAuthProfileStore(params.agentDir);
+  const store = await ensureAuthProfileStoreAsync(params.agentDir);
   const order = resolveAuthProfileOrder({
     cfg: params.cfg,
     store,
@@ -22,14 +26,18 @@ async function resolveApiKeyFromProfiles(params: {
   });
   for (const profileId of order) {
     const cred = store.profiles[profileId];
-    if (cred?.type !== "api_key") continue;
+    if (cred?.type !== "api_key") {
+      continue;
+    }
     const resolved = await resolveApiKeyForProfile({
       cfg: params.cfg,
       store,
       profileId,
       agentDir: params.agentDir,
     });
-    if (resolved?.apiKey) return resolved.apiKey;
+    if (resolved?.apiKey) {
+      return resolved.apiKey;
+    }
   }
   return null;
 }
@@ -40,15 +48,76 @@ export async function resolveNonInteractiveApiKey(params: {
   flagValue?: string;
   flagName: string;
   envVar: string;
+  envVarName?: string;
   runtime: RuntimeEnv;
   agentDir?: string;
+  workspaceDir?: string;
   allowProfile?: boolean;
-}): Promise<{ key: string; source: NonInteractiveApiKeySource } | null> {
-  const flagKey = params.flagValue?.trim();
-  if (flagKey) return { key: flagKey, source: "flag" };
+  required?: boolean;
+  secretInputMode?: SecretInputMode;
+  json?: boolean;
+}): Promise<ProviderNonInteractiveApiKeyResult | null> {
+  const reject = (message: string): null => {
+    rejectOnboardingOption(params, params.runtime, message);
+    return null;
+  };
+  const flagKey = normalizeOptionalSecretInput(params.flagValue);
+  const explicitEnvVar = params.envVarName?.trim() || params.envVar.trim();
+  const returnOperatorKey = (key: string, source: "flag" | "env", envVarName?: string) => {
+    if (!isMalformedApiKeyInput(key)) {
+      return envVarName ? { key, source, envVarName } : { key, source };
+    }
+    const envHint = source === "env" ? ` Check ${envVarName ?? params.envVar}.` : "";
+    return reject(`Paste the API key value, not an OpenClaw onboarding command.${envHint}`);
+  };
 
-  const envResolved = resolveEnvApiKey(params.provider);
-  if (envResolved?.apiKey) return { key: envResolved.apiKey, source: "env" };
+  const useSecretRefMode = params.secretInputMode === "ref"; // pragma: allowlist secret
+  if (useSecretRefMode && flagKey) {
+    const explicitEnvKey = normalizeOptionalSecretInput(process.env[explicitEnvVar]);
+    if (explicitEnvKey) {
+      if (!isMalformedApiKeyInput(explicitEnvKey) && flagKey !== explicitEnvKey) {
+        return reject(
+          `${params.flagName} does not match ${explicitEnvVar}. Set the environment variable to the same value or omit the flag.`,
+        );
+      }
+      return returnOperatorKey(explicitEnvKey, "env", explicitEnvVar);
+    }
+    return reject(
+      [
+        `${params.flagName} cannot be used with --secret-input-mode ref unless ${params.envVar} is set in env.`,
+        `Set ${params.envVar} in env and omit ${params.flagName}, or use --secret-input-mode plaintext.`,
+      ].join("\n"),
+    );
+  }
+
+  if (flagKey) {
+    return returnOperatorKey(flagKey, "flag");
+  }
+
+  const envResolved = resolveEnvApiKey(params.provider, process.env, {
+    config: params.cfg,
+    workspaceDir: params.workspaceDir,
+  });
+  const explicitEnvKey = explicitEnvVar
+    ? normalizeOptionalSecretInput(process.env[explicitEnvVar])
+    : undefined;
+  const resolvedEnv = {
+    key: envResolved?.apiKey ?? explicitEnvKey,
+    envVarName:
+      /^(?:shell env: |env: )([A-Z][A-Z0-9_]*)$/.exec(envResolved?.source?.trim() ?? "")?.[1] ??
+      explicitEnvVar,
+  };
+  if (resolvedEnv.key) {
+    if (useSecretRefMode && !resolvedEnv.envVarName) {
+      return reject(
+        [
+          `--secret-input-mode ref requires an explicit environment variable for provider "${params.provider}".`,
+          `Set ${params.envVar} in env and retry, or use --secret-input-mode plaintext.`,
+        ].join("\n"),
+      );
+    }
+    return returnOperatorKey(resolvedEnv.key, "env", resolvedEnv.envVarName);
+  }
 
   if (params.allowProfile ?? true) {
     const profileKey = await resolveApiKeyFromProfiles({
@@ -56,12 +125,18 @@ export async function resolveNonInteractiveApiKey(params: {
       cfg: params.cfg,
       agentDir: params.agentDir,
     });
-    if (profileKey) return { key: profileKey, source: "profile" };
+    if (profileKey) {
+      return { key: profileKey, source: "profile" };
+    }
+  }
+
+  if (params.required === false) {
+    return null;
   }
 
   const profileHint =
     params.allowProfile === false ? "" : `, or existing ${params.provider} API-key profile`;
-  params.runtime.error(`Missing ${params.flagName} (or ${params.envVar} in env${profileHint}).`);
-  params.runtime.exit(1);
-  return null;
+  return reject(
+    `Missing ${params.flagName} (or ${params.envVar} in env${profileHint}). Export ${params.envVar}, pass ${params.flagName}, or run ${formatCliCommand("openclaw onboard")} for interactive setup.`,
+  );
 }

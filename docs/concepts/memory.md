@@ -1,410 +1,176 @@
 ---
-summary: "How OpenClaw memory works (workspace files + automatic memory flush)"
+summary: "How OpenClaw remembers things across sessions"
+title: "Memory overview"
 read_when:
-  - You want the memory file layout and workflow
-  - You want to tune the automatic pre-compaction memory flush
+  - You want to understand how memory works
+  - You want to know what memory files to write
 ---
-# Memory
 
-OpenClaw memory is **plain Markdown in the agent workspace**. The files are the
-source of truth; the model only "remembers" what gets written to disk.
+OpenClaw remembers things by writing plain Markdown files in your agent's workspace (default `~/.openclaw/workspace`). The model remembers only what is saved to disk.
 
-Memory search tools are provided by the active memory plugin (default:
-`memory-core`). Disable memory plugins with `plugins.slots.memory = "none"`.
+## How it works
 
-## Memory files (Markdown)
+| File                                                    | Holds                                                                     | When it loads                                                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `USER.md` (optional)                                    | Your preferences, communication style, relationships, and active projects | Start of a session, with its own small budget                                                               |
+| `MEMORY.md`                                             | Long-term facts and decisions                                             | Start of a session                                                                                          |
+| `memory/YYYY-MM-DD.md` or `memory/YYYY-MM-DD-<slug>.md` | Daily notes, observations, and session summaries                          | Today's and yesterday's notes load on a bare `/new` or `/reset`. All notes are searchable with memory tools |
 
-The default workspace layout uses two memory layers:
+<Tip>
+Ask your agent to remember a fact or correct one it already saved. It should
+confirm only after writing the note.
+</Tip>
 
-- `memory/YYYY-MM-DD.md`
-  - Daily log (append-only).
-  - Read today + yesterday at session start.
-- `MEMORY.md` (optional)
-  - Curated long-term memory.
-  - **Only load in the main, private session** (never in group contexts).
+## What goes where
 
-These files live under the workspace (`agents.defaults.workspace`, default
-`~/.openclaw/workspace`). See [Agent workspace](/concepts/agent-workspace) for the full layout.
+- **`USER.md`**: write stable preferences as current instructions, without dates. When a preference changes, replace the old one. See [User model](/concepts/user-model).
+- **`MEMORY.md`**: keep it short. Store lasting facts, standing decisions, and short summaries, not transcripts or daily logs.
+- **`memory/YYYY-MM-DD.md`**: put details and raw context here. Ask the agent to move anything lasting into `MEMORY.md`. The default heartbeat does not do this for you.
 
-## When to write memory
+If `MEMORY.md` is larger than the bootstrap file budget, the file stays complete on disk but the agent sees a shortened copy. Move details into `memory/*.md`, or raise the bootstrap limits. `/context list`, `/context detail`, and `openclaw doctor` show the full and loaded sizes.
 
-- Decisions, preferences, and durable facts go to `MEMORY.md`.
-- Day-to-day notes and running context go to `memory/YYYY-MM-DD.md`.
-- If someone says "remember this," write it down (do not keep it in RAM).
-- This area is still evolving. It helps to remind the model to store memories; it will know what to do.
-- If you want something to stick, **ask the bot to write it** into memory.
+Daily notes must be valid UTF-8. If OpenClaw cannot decode a file, it stops before changing it. Keep the original and convert a copy to UTF-8.
 
-## Automatic memory flush (pre-compaction ping)
+## Import from coding assistants
 
-When a session is **close to auto-compaction**, OpenClaw triggers a **silent,
-agentic turn** that reminds the model to write durable memory **before** the
-context is compacted. The default prompts explicitly say the model *may reply*,
-but usually `NO_REPLY` is the correct response so the user never sees this turn.
+The Control UI can import local memory from Codex, Claude Code, and Hermes. Open **Settings** → **Import Memory**, choose the agent, review the files, and confirm. After onboarding, you can also open **Settings → Ask OpenClaw** and say `import memory`. This copies only new memory into the default agent.
 
-This is controlled by `agents.defaults.compaction.memoryFlush`:
+Only Markdown memory is copied, not settings, credentials, or transcripts. The source files do not change.
 
-```json5
-{
-  agents: {
-    defaults: {
-      compaction: {
-        reserveTokensFloor: 20000,
-        memoryFlush: {
-          enabled: true,
-          softThresholdTokens: 4000,
-          systemPrompt: "Session nearing compaction. Store durable memories now.",
-          prompt: "Write any lasting notes to memory/YYYY-MM-DD.md; reply with NO_REPLY if nothing to store."
-        }
-      }
-    }
-  }
-}
+| Source      | What is imported                                                                            | Destination in the workspace  |
+| ----------- | ------------------------------------------------------------------------------------------- | ----------------------------- |
+| Codex       | `MEMORY.md` and `memory_summary.md` from `~/.codex/memories` or `CODEX_HOME/memories`       | `memory/imports/codex/`       |
+| Claude Code | Markdown files from `~/.claude/projects/*/memory`, plus your `autoMemoryDirectory` when set | `memory/imports/claude-code/` |
+| Hermes      | `MEMORY.md` and `USER.md` from the Hermes home                                              | `memory/imports/hermes/`      |
+
+The agent can search and read imported files, but they are not added to its `MEMORY.md`.
+
+The preview marks conflicts. **Replace existing imports** overwrites those files after OpenClaw makes a verified backup.
+
+## Action-sensitive memories
+
+Some notes affect what the agent should do later. For those, save when it is safe to act on the note, not only the fact. This matters for approvals, temporary limits, handoffs, expiry dates, and instructions to avoid an action.
+
+A useful note says what the agent should do or avoid, when that applies, what ends it, and who decided it. For example:
+
+```md
+The API migration is being designed in another session. Future turns should
+not edit the API implementation from this thread; use findings here only as
+design input until the migration plan lands.
 ```
 
-Details:
-- **Soft threshold**: flush triggers when the session token estimate crosses
-  `contextWindow - reserveTokensFloor - softThresholdTokens`.
-- **Silent** by default: prompts include `NO_REPLY` so nothing is delivered.
-- **Two prompts**: a user prompt plus a system prompt append the reminder.
-- **One flush per compaction cycle** (tracked in `sessions.json`).
-- **Workspace must be writable**: if the session runs sandboxed with
-  `workspaceAccess: "ro"` or `"none"`, the flush is skipped.
+Memory does not enforce policy. Use approval settings and sandboxing for hard limits, and [scheduled tasks](/automation/cron-jobs) for reminders, timed checks, and recurring work.
 
-For the full compaction lifecycle, see
-[Session management + compaction](/reference/session-management-compaction).
+## PostgreSQL memory search
 
-## Vector memory search
+The built-in memory plugin can also index and search a PostgreSQL agent database on [supported versions](/gateway/postgresql#support-matrix). SQLite is the default. Scores and ordering can differ between the two.
 
-OpenClaw can build a small vector index over `MEMORY.md` and `memory/*.md` (plus
-any extra directories or files you opt in) so semantic queries can find related
-notes even when wording differs.
+Install these PostgreSQL extensions:
 
-Defaults:
-- Enabled by default.
-- Watches memory files for changes (debounced).
-- Uses remote embeddings by default. If `memorySearch.provider` is not set, OpenClaw auto-selects:
-  1. `local` if a `memorySearch.local.modelPath` is configured and the file exists.
-  2. `openai` if an OpenAI key can be resolved.
-  3. `gemini` if a Gemini key can be resolved.
-  4. Otherwise memory search stays disabled until configured.
-- Local mode uses node-llama-cpp and may require `pnpm approve-builds`.
-- Uses sqlite-vec (when available) to accelerate vector search inside SQLite.
+| Extension  | Needed for            |
+| ---------- | --------------------- |
+| `unaccent` | Full-text search      |
+| `pg_trgm`  | The trigram tokenizer |
+| `vector`   | Semantic search       |
 
-Remote embeddings **require** an API key for the embedding provider. OpenClaw
-resolves keys from auth profiles, `models.providers.*.apiKey`, or environment
-variables. Codex OAuth only covers chat/completions and does **not** satisfy
-embeddings for memory search. For Gemini, use `GEMINI_API_KEY` or
-`models.providers.google.apiKey`. When using a custom OpenAI-compatible endpoint,
-set `memorySearch.remote.apiKey` (and optional `memorySearch.remote.headers`).
+To search by keyword only, without `vector`, set `memory.search.provider: "none"`. Semantic search without `vector` fails with `DATABASE_SEARCH_CAPABILITY_UNAVAILABLE`.
 
-### Additional memory paths
+`openclaw memory reset` clears the index and keeps your memory files and sessions. Run `openclaw memory index` to rebuild it. For setup, permissions, and storage checks, see [Search on PostgreSQL](/gateway/postgresql#search-on-postgresql).
 
-If you want to index Markdown files outside the default workspace layout, add
-explicit paths:
+## Memory tools
 
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      extraPaths: ["../team-docs", "/srv/shared-notes/overview.md"]
-    }
-  }
-}
+| Tool            | What it does                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_search` | Finds relevant notes, even when the wording differs.                                                                                          |
+| `memory_get`    | Reads a memory file, or a range of its lines, by relative `path`.                                                                             |
+| `intent`        | Creates, lists, or cancels [standing intents](/concepts/standing-intents), which wait for an event. Time-based reminders use scheduled tasks. |
+
+`memory_search` and `memory_get` are available only when `memory-core` is the selected memory plugin (`plugins.slots.memory`). Other memory plugins have their own tools. A healthy Gateway `memory.status` does not mean the agent has these two tools. See [Compatibility and host integration](/plugins/sdk-overview/memory-and-context#compatibility-and-host-integration).
+
+- **Storage scope closed:** if `memory_search` reports this, run `openclaw plugins reload memory-core` or restart the Gateway, then try again.
+- **Session results:** paths such as `sessions/...jsonl` are search references, not files that `memory_get` can read. Find the text with `sessions_search`, then open it with `sessions_history`.
+- **Project notes missing from a reply:** automatic project recall stops after one second, and the Gateway logs `project memory recall skipped`. The agent can still use the memory tools.
+
+## Memory search
+
+With an embedding provider, `memory_search` combines search by meaning with keyword search. OpenAI embeddings are the default. Set `memory.search.provider` to use another provider or a local model. See [Memory search](/concepts/memory-search).
+
+## Memory engines
+
+<CardGroup cols={3}>
+<Card title="Builtin (default)" icon="database" href="/concepts/memory-builtin">
+SQLite-based. Works out of the box with keyword search, vector similarity, and
+hybrid search. No extra dependencies.
+</Card>
+<Card title="Honcho" icon="brain" href="/concepts/memory-honcho">
+AI-native cross-session memory with user modeling, semantic search, and
+multi-agent awareness. Plugin install.
+</Card>
+<Card title="LanceDB" icon="layers" href="/plugins/memory-lancedb">
+LanceDB-backed memory with OpenAI-compatible embeddings, auto-recall,
+auto-capture, and local Ollama embedding support. Plugin install.
+</Card>
+</CardGroup>
+
+## Knowledge wiki layer
+
+The bundled `memory-wiki` plugin turns memory into a maintained knowledge base with structured claims, evidence, contradiction and freshness tracking, and dashboards. It adds the tools `wiki_status`, `wiki_search`, `wiki_get`, `wiki_apply`, and `wiki_lint`. It works beside your memory plugin and does not replace it. Browse it in the Control UI under Agents → Memory → **Memory wiki** ([details](/plugins/memory-wiki#browsing-the-wiki-in-the-control-ui)).
+
+<CardGroup cols={1}>
+<Card title="Memory Wiki" icon="book" href="/plugins/memory-wiki">
+Compiles durable memory into a provenance-rich wiki vault with claims,
+dashboards, bridge mode, and Obsidian-friendly workflows.
+</Card>
+</CardGroup>
+
+## Automatic memory flush
+
+Before [compaction](/concepts/compaction) summarizes your conversation, OpenClaw runs a silent turn that reminds the agent to save important context to memory. This is on by default. To turn it off, set `agents.defaults.compaction.memoryFlush.enabled: false`.
+
+- The built-in plugin adds new text to the daily note. It never rewrites existing notes. Another memory plugin can save with its own tools.
+- The built-in flush is skipped when the sandbox gives read-only or no workspace access. Skipping or failing the flush does not stop compaction.
+- The flush uses the session's model and its fallbacks. To keep it local, use a local model and local fallbacks for the session.
+
+To confirm that a fact was saved, check the notes. Plugin authors: see [Pre-compaction memory flush](/plugins/sdk-overview/memory-and-context#pre-compaction-memory-flush).
+
+## Import past sessions
+
+Use **Import memory → From past sessions** or [`openclaw memory session-backfill`](/cli/memory#memory-session-backfill) to preview and import trusted excerpts. Imported excerpts are searchable even with transcript search off. Memory plugins that do not index workspace files, including Knowledge, cannot find them.
+
+## Existing Dreaming data
+
+Dreaming is removed from builds that include the retirement change. Builds that
+do not include that change still support it. Archived guides from releases that
+included Dreaming:
+
+- Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
+- Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
+- Memory commands: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/memory.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/cli/memory.md).
+- File permissions: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode).
+
+When you upgrade to a build that includes the retirement change:
+
+- Your `MEMORY.md` (with earlier promotions), daily notes, `DREAMS.md`, existing reports, and session transcripts stay in place. Reports are not searchable.
+- OpenClaw removes the scheduled sweeps, recognized machine files under `memory/.dreams/`, and old Dreaming records in the database. It does not make a Dreaming archive.
+- OpenClaw ignores the `dreaming` settings in Memory Core and LanceDB, and `bridge.indexDreamReports` in Memory Wiki. It removes the Memory Core and LanceDB settings when it can safely edit the file. Read-only and shared include files can keep them.
+- `openclaw memory forget` still works on earlier session imports and reports.
+
+## CLI
+
+```bash
+openclaw memory status          # Check index status and provider
+openclaw memory search "query"  # Search from the command line
+openclaw memory index --force   # Rebuild the index
 ```
 
-Notes:
-- Paths can be absolute or workspace-relative.
-- Directories are scanned recursively for `.md` files.
-- Only Markdown files are indexed.
-- Symlinks are ignored (files or directories).
+## Further reading
 
-### Gemini embeddings (native)
+- [Memory architecture](/concepts/memory-architecture): storage, indexing, and retrieval
+- [Memory provenance and deletion](/concepts/memory-provenance): `memory forget`
+- [Memory configuration reference](/reference/memory-config): all config keys
+- [Active memory](/concepts/active-memory): sub-agent memory for interactive chats
+- [User model](/concepts/user-model): lasting preferences and profile facts
 
-Set the provider to `gemini` to use the Gemini embeddings API directly:
+## Related
 
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      provider: "gemini",
-      model: "gemini-embedding-001",
-      remote: {
-        apiKey: "YOUR_GEMINI_API_KEY"
-      }
-    }
-  }
-}
-```
-
-Notes:
-- `remote.baseUrl` is optional (defaults to the Gemini API base URL).
-- `remote.headers` lets you add extra headers if needed.
-- Default model: `gemini-embedding-001`.
-
-If you want to use a **custom OpenAI-compatible endpoint** (OpenRouter, vLLM, or a proxy),
-you can use the `remote` configuration with the OpenAI provider:
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      provider: "openai",
-      model: "text-embedding-3-small",
-      remote: {
-        baseUrl: "https://api.example.com/v1/",
-        apiKey: "YOUR_OPENAI_COMPAT_API_KEY",
-        headers: { "X-Custom-Header": "value" }
-      }
-    }
-  }
-}
-```
-
-If you don't want to set an API key, use `memorySearch.provider = "local"` or set
-`memorySearch.fallback = "none"`.
-
-Fallbacks:
-- `memorySearch.fallback` can be `openai`, `gemini`, `local`, or `none`.
-- The fallback provider is only used when the primary embedding provider fails.
-
-Batch indexing (OpenAI + Gemini):
-- Enabled by default for OpenAI and Gemini embeddings. Set `agents.defaults.memorySearch.remote.batch.enabled = false` to disable.
-- Default behavior waits for batch completion; tune `remote.batch.wait`, `remote.batch.pollIntervalMs`, and `remote.batch.timeoutMinutes` if needed.
-- Set `remote.batch.concurrency` to control how many batch jobs we submit in parallel (default: 2).
-- Batch mode applies when `memorySearch.provider = "openai"` or `"gemini"` and uses the corresponding API key.
-- Gemini batch jobs use the async embeddings batch endpoint and require Gemini Batch API availability.
-
-Why OpenAI batch is fast + cheap:
-- For large backfills, OpenAI is typically the fastest option we support because we can submit many embedding requests in a single batch job and let OpenAI process them asynchronously.
-- OpenAI offers discounted pricing for Batch API workloads, so large indexing runs are usually cheaper than sending the same requests synchronously.
-- See the OpenAI Batch API docs and pricing for details:
-  - https://platform.openai.com/docs/api-reference/batch
-  - https://platform.openai.com/pricing
-
-Config example:
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      provider: "openai",
-      model: "text-embedding-3-small",
-      fallback: "openai",
-      remote: {
-        batch: { enabled: true, concurrency: 2 }
-      },
-      sync: { watch: true }
-    }
-  }
-}
-```
-
-Tools:
-- `memory_search` — returns snippets with file + line ranges.
-- `memory_get` — read memory file content by path.
-
-Local mode:
-- Set `agents.defaults.memorySearch.provider = "local"`.
-- Provide `agents.defaults.memorySearch.local.modelPath` (GGUF or `hf:` URI).
-- Optional: set `agents.defaults.memorySearch.fallback = "none"` to avoid remote fallback.
-
-### How the memory tools work
-
-- `memory_search` semantically searches Markdown chunks (~400 token target, 80-token overlap) from `MEMORY.md` + `memory/**/*.md`. It returns snippet text (capped ~700 chars), file path, line range, score, provider/model, and whether we fell back from local → remote embeddings. No full file payload is returned.
-- `memory_get` reads a specific memory Markdown file (workspace-relative), optionally from a starting line and for N lines. Paths outside `MEMORY.md` / `memory/` are allowed only when explicitly listed in `memorySearch.extraPaths`.
-- Both tools are enabled only when `memorySearch.enabled` resolves true for the agent.
-
-### What gets indexed (and when)
-
-- File type: Markdown only (`MEMORY.md`, `memory/**/*.md`, plus any `.md` files under `memorySearch.extraPaths`).
-- Index storage: per-agent SQLite at `~/.openclaw/memory/<agentId>.sqlite` (configurable via `agents.defaults.memorySearch.store.path`, supports `{agentId}` token).
-- Freshness: watcher on `MEMORY.md`, `memory/`, and `memorySearch.extraPaths` marks the index dirty (debounce 1.5s). Sync is scheduled on session start, on search, or on an interval and runs asynchronously. Session transcripts use delta thresholds to trigger background sync.
-- Reindex triggers: the index stores the embedding **provider/model + endpoint fingerprint + chunking params**. If any of those change, OpenClaw automatically resets and reindexes the entire store.
-
-### Hybrid search (BM25 + vector)
-
-When enabled, OpenClaw combines:
-- **Vector similarity** (semantic match, wording can differ)
-- **BM25 keyword relevance** (exact tokens like IDs, env vars, code symbols)
-
-If full-text search is unavailable on your platform, OpenClaw falls back to vector-only search.
-
-#### Why hybrid?
-
-Vector search is great at “this means the same thing”:
-- “Mac Studio gateway host” vs “the machine running the gateway”
-- “debounce file updates” vs “avoid indexing on every write”
-
-But it can be weak at exact, high-signal tokens:
-- IDs (`a828e60`, `b3b9895a…`)
-- code symbols (`memorySearch.query.hybrid`)
-- error strings (“sqlite-vec unavailable”)
-
-BM25 (full-text) is the opposite: strong at exact tokens, weaker at paraphrases.
-Hybrid search is the pragmatic middle ground: **use both retrieval signals** so you get
-good results for both “natural language” queries and “needle in a haystack” queries.
-
-#### How we merge results (the current design)
-
-Implementation sketch:
-
-1) Retrieve a candidate pool from both sides:
-- **Vector**: top `maxResults * candidateMultiplier` by cosine similarity.
-- **BM25**: top `maxResults * candidateMultiplier` by FTS5 BM25 rank (lower is better).
-
-2) Convert BM25 rank into a 0..1-ish score:
-- `textScore = 1 / (1 + max(0, bm25Rank))`
-
-3) Union candidates by chunk id and compute a weighted score:
-- `finalScore = vectorWeight * vectorScore + textWeight * textScore`
-
-Notes:
-- `vectorWeight` + `textWeight` is normalized to 1.0 in config resolution, so weights behave as percentages.
-- If embeddings are unavailable (or the provider returns a zero-vector), we still run BM25 and return keyword matches.
-- If FTS5 can’t be created, we keep vector-only search (no hard failure).
-
-This isn’t “IR-theory perfect”, but it’s simple, fast, and tends to improve recall/precision on real notes.
-If we want to get fancier later, common next steps are Reciprocal Rank Fusion (RRF) or score normalization
-(min/max or z-score) before mixing.
-
-Config:
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      query: {
-        hybrid: {
-          enabled: true,
-          vectorWeight: 0.7,
-          textWeight: 0.3,
-          candidateMultiplier: 4
-        }
-      }
-    }
-  }
-}
-```
-
-### Embedding cache
-
-OpenClaw can cache **chunk embeddings** in SQLite so reindexing and frequent updates (especially session transcripts) don't re-embed unchanged text.
-
-Config:
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      cache: {
-        enabled: true,
-        maxEntries: 50000
-      }
-    }
-  }
-}
-```
-
-### Session memory search (experimental)
-
-You can optionally index **session transcripts** and surface them via `memory_search`.
-This is gated behind an experimental flag.
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      experimental: { sessionMemory: true },
-      sources: ["memory", "sessions"]
-    }
-  }
-}
-```
-
-Notes:
-- Session indexing is **opt-in** (off by default).
-- Session updates are debounced and **indexed asynchronously** once they cross delta thresholds (best-effort).
-- `memory_search` never blocks on indexing; results can be slightly stale until background sync finishes.
-- Results still include snippets only; `memory_get` remains limited to memory files.
-- Session indexing is isolated per agent (only that agent’s session logs are indexed).
-- Session logs live on disk (`~/.openclaw/agents/<agentId>/sessions/*.jsonl`). Any process/user with filesystem access can read them, so treat disk access as the trust boundary. For stricter isolation, run agents under separate OS users or hosts.
-
-Delta thresholds (defaults shown):
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      sync: {
-        sessions: {
-          deltaBytes: 100000,   // ~100 KB
-          deltaMessages: 50     // JSONL lines
-        }
-      }
-    }
-  }
-}
-```
-
-### SQLite vector acceleration (sqlite-vec)
-
-When the sqlite-vec extension is available, OpenClaw stores embeddings in a
-SQLite virtual table (`vec0`) and performs vector distance queries in the
-database. This keeps search fast without loading every embedding into JS.
-
-Configuration (optional):
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      store: {
-        vector: {
-          enabled: true,
-          extensionPath: "/path/to/sqlite-vec"
-        }
-      }
-    }
-  }
-}
-```
-
-Notes:
-- `enabled` defaults to true; when disabled, search falls back to in-process
-  cosine similarity over stored embeddings.
-- If the sqlite-vec extension is missing or fails to load, OpenClaw logs the
-  error and continues with the JS fallback (no vector table).
-- `extensionPath` overrides the bundled sqlite-vec path (useful for custom builds
-  or non-standard install locations).
-
-### Local embedding auto-download
-
-- Default local embedding model: `hf:ggml-org/embeddinggemma-300M-GGUF/embeddinggemma-300M-Q8_0.gguf` (~0.6 GB).
-- When `memorySearch.provider = "local"`, `node-llama-cpp` resolves `modelPath`; if the GGUF is missing it **auto-downloads** to the cache (or `local.modelCacheDir` if set), then loads it. Downloads resume on retry.
-- Native build requirement: run `pnpm approve-builds`, pick `node-llama-cpp`, then `pnpm rebuild node-llama-cpp`.
-- Fallback: if local setup fails and `memorySearch.fallback = "openai"`, we automatically switch to remote embeddings (`openai/text-embedding-3-small` unless overridden) and record the reason.
-
-### Custom OpenAI-compatible endpoint example
-
-```json5
-agents: {
-  defaults: {
-    memorySearch: {
-      provider: "openai",
-      model: "text-embedding-3-small",
-      remote: {
-        baseUrl: "https://api.example.com/v1/",
-        apiKey: "YOUR_REMOTE_API_KEY",
-        headers: {
-          "X-Organization": "org-id",
-          "X-Project": "project-id"
-        }
-      }
-    }
-  }
-}
-```
-
-Notes:
-- `remote.*` takes precedence over `models.providers.openai.*`.
-- `remote.headers` merge with OpenAI headers; remote wins on key conflicts. Omit `remote.headers` to use the OpenAI defaults.
+- [`openclaw memory`](/cli/memory) — command reference for inspecting and editing memory

@@ -1,161 +1,23 @@
 ---
 summary: "How OpenClaw sandboxing works: modes, scopes, workspace access, and images"
-title: Sandboxing
+title: "Sandboxing"
+sidebarTitle: "Sandboxing"
 read_when: "You want a dedicated explanation of sandboxing or need to tune agents.defaults.sandbox."
 status: active
 ---
 
-# Sandboxing
+OpenClaw can run an agent's tools in a sandbox, so that a mistake does less damage. Sandboxing
+is off by default. Turn it on for all agents with `agents.defaults.sandbox`, for one agent with
+`agents.entries.*.sandbox`, or for a person's sessions with an
+[operator role](/gateway/operator-scopes#named-operator-roles). The Gateway itself always runs
+on the host.
 
-OpenClaw can run **tools inside Docker containers** to reduce blast radius.
-This is **optional** and controlled by configuration (`agents.defaults.sandbox` or
-`agents.list[].sandbox`). If sandboxing is off, tools run on the host.
-The Gateway stays on the host; tool execution runs in an isolated sandbox
-when enabled.
-
-This is not a perfect security boundary, but it materially limits filesystem
-and process access when the model does something dumb.
-
-## What gets sandboxed
-- Tool execution (`exec`, `read`, `write`, `edit`, `apply_patch`, `process`, etc.).
-- Optional sandboxed browser (`agents.defaults.sandbox.browser`).
-  - By default, the sandbox browser auto-starts (ensures CDP is reachable) when the browser tool needs it.
-    Configure via `agents.defaults.sandbox.browser.autoStart` and `agents.defaults.sandbox.browser.autoStartTimeoutMs`.
-  - `agents.defaults.sandbox.browser.allowHostControl` lets sandboxed sessions target the host browser explicitly.
-  - Optional allowlists gate `target: "custom"`: `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts`.
-
-Not sandboxed:
-- The Gateway process itself.
-- Any tool explicitly allowed to run on the host (e.g. `tools.elevated`).
-  - **Elevated exec runs on the host and bypasses sandboxing.**
-  - If sandboxing is off, `tools.elevated` does not change execution (already on host). See [Elevated Mode](/tools/elevated).
-
-## Modes
-`agents.defaults.sandbox.mode` controls **when** sandboxing is used:
-- `"off"`: no sandboxing.
-- `"non-main"`: sandbox only **non-main** sessions (default if you want normal chats on host).
-- `"all"`: every session runs in a sandbox.
-Note: `"non-main"` is based on `session.mainKey` (default `"main"`), not agent id.
-Group/channel sessions use their own keys, so they count as non-main and will be sandboxed.
-
-## Scope
-`agents.defaults.sandbox.scope` controls **how many containers** are created:
-- `"session"` (default): one container per session.
-- `"agent"`: one container per agent.
-- `"shared"`: one container shared by all sandboxed sessions.
-
-## Workspace access
-`agents.defaults.sandbox.workspaceAccess` controls **what the sandbox can see**:
-- `"none"` (default): tools see a sandbox workspace under `~/.openclaw/sandboxes`.
-- `"ro"`: mounts the agent workspace read-only at `/agent` (disables `write`/`edit`/`apply_patch`).
-- `"rw"`: mounts the agent workspace read/write at `/workspace`.
-
-Inbound media is copied into the active sandbox workspace (`media/inbound/*`).
-Skills note: the `read` tool is sandbox-rooted. With `workspaceAccess: "none"`,
-OpenClaw mirrors eligible skills into the sandbox workspace (`.../skills`) so
-they can be read. With `"rw"`, workspace skills are readable from
-`/workspace/skills`.
-
-## Custom bind mounts
-`agents.defaults.sandbox.docker.binds` mounts additional host directories into the container.
-Format: `host:container:mode` (e.g., `"/home/user/source:/source:rw"`).
-
-Global and per-agent binds are **merged** (not replaced). Under `scope: "shared"`, per-agent binds are ignored.
-
-Example (read-only source + docker socket):
-
-```json5
-{
-  agents: {
-    defaults: {
-      sandbox: {
-        docker: {
-          binds: [
-            "/home/user/source:/source:ro",
-            "/var/run/docker.sock:/var/run/docker.sock"
-          ]
-        }
-      }
-    },
-    list: [
-      {
-        id: "build",
-        sandbox: {
-          docker: {
-            binds: ["/mnt/cache:/cache:rw"]
-          }
-        }
-      }
-    ]
-  }
-}
-```
-
-Security notes:
-- Binds bypass the sandbox filesystem: they expose host paths with whatever mode you set (`:ro` or `:rw`).
-- Sensitive mounts (e.g., `docker.sock`, secrets, SSH keys) should be `:ro` unless absolutely required.
-- Combine with `workspaceAccess: "ro"` if you only need read access to the workspace; bind modes stay independent.
-- See [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) for how binds interact with tool policy and elevated exec.
-
-## Images + setup
-Default image: `openclaw-sandbox:bookworm-slim`
-
-Build it once:
-```bash
-scripts/sandbox-setup.sh
-```
-
-Note: the default image does **not** include Node. If a skill needs Node (or
-other runtimes), either bake a custom image or install via
-`sandbox.docker.setupCommand` (requires network egress + writable root +
-root user).
-
-Sandboxed browser image:
-```bash
-scripts/sandbox-browser-setup.sh
-```
-
-By default, sandbox containers run with **no network**.
-Override with `agents.defaults.sandbox.docker.network`.
-
-Docker installs and the containerized gateway live here:
-[Docker](/install/docker)
-
-## setupCommand (one-time container setup)
-`setupCommand` runs **once** after the sandbox container is created (not on every run).
-It executes inside the container via `sh -lc`.
-
-Paths:
-- Global: `agents.defaults.sandbox.docker.setupCommand`
-- Per-agent: `agents.list[].sandbox.docker.setupCommand`
-
-
-Common pitfalls:
-- Default `docker.network` is `"none"` (no egress), so package installs will fail.
-- `readOnlyRoot: true` prevents writes; set `readOnlyRoot: false` or bake a custom image.
-- `user` must be root for package installs (omit `user` or set `user: "0:0"`).
-- Sandbox exec does **not** inherit host `process.env`. Use
-  `agents.defaults.sandbox.docker.env` (or a custom image) for skill API keys.
-
-## Tool policy + escape hatches
-Tool allow/deny policies still apply before sandbox rules. If a tool is denied
-globally or per-agent, sandboxing doesn’t bring it back.
-
-`tools.elevated` is an explicit escape hatch that runs `exec` on the host.
-`/exec` directives only apply for authorized senders and persist per session; to hard-disable
-`exec`, use tool policy deny (see [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated)).
-
-Debugging:
-- Use `openclaw sandbox explain` to inspect effective sandbox mode, tool policy, and fix-it config keys.
-- See [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) for the “why is this blocked?” mental model.
-Keep it locked down.
-
-## Multi-agent overrides
-Each agent can override sandbox + tools:
-`agents.list[].sandbox` and `agents.list[].tools` (plus `agents.list[].tools.sandbox.tools` for sandbox tool policy).
-See [Multi-Agent Sandbox & Tools](/multi-agent-sandbox-tools) for precedence.
+<Note>
+A sandbox is not a perfect security boundary, but it greatly limits which files and processes a tool can reach.
+</Note>
 
 ## Minimal enable example
+
 ```json5
 {
   agents: {
@@ -163,14 +25,96 @@ See [Multi-Agent Sandbox & Tools](/multi-agent-sandbox-tools) for precedence.
       sandbox: {
         mode: "non-main",
         scope: "session",
-        workspaceAccess: "none"
-      }
-    }
-  }
+        workspaceAccess: "none",
+      },
+    },
+  },
 }
 ```
 
-## Related docs
-- [Sandbox Configuration](/gateway/configuration#agentsdefaults-sandbox)
-- [Multi-Agent Sandbox & Tools](/multi-agent-sandbox-tools)
+## Sandboxing pages
+
+| Page                                                                                 | Read it when                                                                       |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| [What gets sandboxed](/gateway/sandboxing/what-gets-sandboxed)                       | You want to know exactly which execution moves into the sandbox.                   |
+| [Modes, scope, and backend](/gateway/sandboxing/modes-scope-and-backend)             | You are deciding which sessions run sandboxed and how they share environments.     |
+| [Supported capability matrix](/gateway/sandboxing/supported-capability-matrix)       | You are comparing Docker, SSH, and OpenShell before choosing a backend.            |
+| [Docker backend](/gateway/sandboxing/docker-backend)                                 | You are running the default local backend or enabling the sandboxed browser.       |
+| [Podman backend](/gateway/sandboxing/podman-backend)                                 | You are using Podman instead of Docker for sandboxed tool execution.               |
+| [SSH backend](/gateway/sandboxing/ssh-backend)                                       | You are offloading sandboxed tool execution to a remote machine over SSH.          |
+| [OpenShell backend](/gateway/sandboxing/openshell-backend)                           | You are sandboxing tools in an OpenShell-managed remote environment.               |
+| [Crabbox backend](/gateway/sandboxing/crabbox-backend)                               | You want tool execution on a Crabbox-leased cloud box while the agent stays local. |
+| [Workspace access](/gateway/sandboxing/workspace-access)                             | You are deciding what the sandbox can see of the agent workspace.                  |
+| [Multiple folders for one agent](/gateway/sandboxing/multiple-folders-for-one-agent) | One sandboxed agent needs more than its primary workspace.                         |
+| [Images and setup](/gateway/sandboxing/images-and-setup)                             | You need to build or customize a sandbox image.                                    |
+| [setupCommand (one-time container setup)](/gateway/sandboxing/setup-command)         | You need to run one-time setup inside a newly created sandbox container.           |
+
+## Tool policy and escape hatches
+
+A tool that your tool policy denies stays denied in the sandbox. `tools.elevated` lets `exec`
+run outside the sandbox. To block `exec` completely, deny it in the tool policy. See
+[Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
+
+- `openclaw sandbox list` shows sandboxes with their status, age, and session or agent.
+- `openclaw sandbox explain [--session <key>] [--agent <id>]` shows the settings, workspace, mounts, and tool policy in effect, and the config keys to change.
+- `openclaw sandbox recreate [--all | --session <key> | --agent <id>] [--browser] [--force]` removes sandboxes, so that the next use creates them with the current config.
+
+## Multi-agent overrides
+
+Set `agents.entries.*.sandbox`, `agents.entries.*.tools`, and
+`agents.entries.*.tools.sandbox.tools` to override the defaults for one agent. See
+[Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools).
+
+### Managed GitHub identity
+
+Managed sessions can publish their own branch from a sandbox with `github_publish`. The
+credentials stay on the Gateway. See [GitHub publication](/gateway/config-tools/github-identity).
+
+To use `git` and `gh` with the agent's GitHub credentials inside the sandbox, set
+`agents.entries.<id>.tools.github.allowInSandbox: true`. This works only with Docker or Podman,
+and not with `scope: "shared"`. The image needs `gh`.
+
+<Warning>
+This lets any code in the sandbox read the GitHub token. `openclaw security audit` warns about every agent that uses it. See [GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
+</Warning>
+
+## Inaccessible generated-skills mountpoint
+
+`Cannot prepare sandbox skills mountpoint` means the Gateway user cannot write to the path in
+the error. An older container may have left `.openclaw/sandbox-skills` owned by root. Fix the
+owner or permissions of that path and its parent directories, then retry.
+
+## Where each section moved
+
+Links to the old single-page version lead to these pages.
+
+- <a id="what-gets-sandboxed" />[What gets sandboxed](/gateway/sandboxing/what-gets-sandboxed#what-gets-sandboxed)
+- <a id="modes%2C-scope%2C-and-backend" /><a id="modes-scope-and-backend" />[Modes, scope, and backend](/gateway/sandboxing/modes-scope-and-backend#modes-scope-and-backend)
+- <a id="supported-capability-matrix" />[Supported capability matrix](/gateway/sandboxing/supported-capability-matrix#supported-capability-matrix)
+- <a id="docker-backend" />[Docker backend](/gateway/sandboxing/docker-backend#docker-backend)
+- <a id="sandboxed-browser" />[Sandboxed browser](/gateway/sandboxing/docker-backend#sandboxed-browser)
+- <a id="podman-backend" />[Podman backend](/gateway/sandboxing/podman-backend#podman-backend)
+- <a id="ssh-backend" />[SSH backend](/gateway/sandboxing/ssh-backend#ssh-backend)
+- <a id="openshell-backend" />[OpenShell backend](/gateway/sandboxing/openshell-backend#openshell-backend)
+- <a id="crabbox-backend" />[Crabbox backend](/gateway/sandboxing/crabbox-backend#crabbox-backend)
+- <a id="workspace-access" />[Workspace access](/gateway/sandboxing/workspace-access#workspace-access)
+- <a id="multiple-folders-for-one-agent" />[Multiple folders for one agent](/gateway/sandboxing/multiple-folders-for-one-agent#multiple-folders-for-one-agent)
+- <a id="other-bind-behavior" />[Other bind behavior](/gateway/sandboxing/multiple-folders-for-one-agent#other-bind-behavior)
+- <a id="images-and-setup" />[Images and setup](/gateway/sandboxing/images-and-setup#images-and-setup)
+- <a id="build-the-default-image" />[Build the default image](/gateway/sandboxing/images-and-setup#build-the-default-image)
+- <a id="optional%3A-build-the-common-image" />[Optional: build the common image](/gateway/sandboxing/images-and-setup#optional%3A-build-the-common-image)
+- <a id="optional%3A-build-the-sandbox-browser-image" />[Optional: build the sandbox browser image](/gateway/sandboxing/images-and-setup#optional%3A-build-the-sandbox-browser-image)
+- <a id="sandbox-browser-chromium-defaults" />[Sandbox browser Chromium defaults](/gateway/sandboxing/images-and-setup#sandbox-browser-chromium-defaults)
+- <a id="network-security-defaults" />[Network security defaults](/gateway/sandboxing/images-and-setup#network-security-defaults)
+- <a id="setupcommand-(one-time-container-setup)" /><a id="setupcommand-one-time-container-setup" />[setupCommand (one-time container setup)](/gateway/sandboxing/setup-command#setupcommand-one-time-container-setup)
+- <a id="common-pitfalls" />[Common pitfalls](/gateway/sandboxing/setup-command#common-pitfalls)
+
+## Related
+
+- [Sandbox configuration](/gateway/config-agents/sandbox#agentsdefaultssandbox)
+- [`openclaw sandbox`](/cli/sandbox)
+- [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated)
+- [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools)
+- [OpenShell](/gateway/openshell)
+- [Cloud Workers](/gateway/cloud-workers): run sessions on temporary cloud machines. Their workspace is not an OS sandbox.
 - [Security](/gateway/security)

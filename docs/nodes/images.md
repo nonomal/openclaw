@@ -1,61 +1,77 @@
 ---
-summary: "Image and media handling rules for send, gateway, and agent replies"
+summary: "Send and receive images, audio, video, and documents: CLI options, WhatsApp rules, templates, and limits"
 read_when:
   - Modifying media pipeline or attachments
+title: "Image and media support"
 ---
-# Image & Media Support — 2025-12-05
 
-The WhatsApp channel runs via **Baileys Web**. This document captures the current media handling rules for send, gateway, and agent replies.
-
-## Goals
-- Send media with optional captions via `openclaw message send --media`.
-- Allow auto-replies from the web inbox to include media alongside text.
-- Keep per-type limits sane and predictable.
+This page covers media that you send with `openclaw message send --media`, media in agent replies, and inbound media. For players in the Control UI and native apps, see [Media playback](/nodes/media-playback).
 
 ## CLI Surface
-- `openclaw message send --media <path-or-url> [--message <caption>]`
-  - `--media` optional; caption can be empty for media-only sends.
-  - `--dry-run` prints the resolved payload; `--json` emits `{ channel, to, messageId, mediaUrl, caption }`.
+
+`openclaw message send --target <dest> --media <path-or-url> [--message <caption>]`
+
+- `--media <path-or-url>` — attach an image, audio, video, or document from a local path or URL. The caption is optional.
+- `--gif-playback` — treat video media as GIF playback (WhatsApp only).
+- `--force-document` — avoid compression by the channel. On Slack it keeps the original image. On Telegram and WhatsApp it sends images, GIFs, and videos as documents. On WhatsApp it also sends audio as a document.
+- `--reply-to <id>`, `--thread-id <id>`, `--pin`, `--silent` — same as for text messages.
+- `--dry-run` — print the resolved payload and skip sending.
+- `--json` — print the result as JSON: `{ action, channel, dryRun, handledBy, messageId?, payload }`.
+
+## Message tool attachment metadata
+
+For `buffer` attachments, `contentType` wins over `mimeType`, and both win over the type in a data URL. For `reply`, `sendAttachment`, `upload-file`, and `setGroupIcon`, the top-level type also wins over the type in `attachments[]`. Explicit filenames are kept.
 
 ## WhatsApp Web channel behavior
-- Input: local file path **or** HTTP(S) URL.
-- Flow: load into a Buffer, detect media kind, and build the correct payload:
-  - **Images:** resize & recompress to JPEG (max side 2048px) targeting `agents.defaults.mediaMaxMb` (default 5 MB), capped at 6 MB.
-  - **Audio/Voice/Video:** pass-through up to 16 MB; audio is sent as a voice note (`ptt: true`).
-  - **Documents:** anything else, up to 100 MB, with filename preserved when available.
-- WhatsApp GIF-style playback: send an MP4 with `gifPlayback: true` (CLI: `--gif-playback`) so mobile clients loop inline.
-- MIME detection prefers magic bytes, then headers, then file extension.
-- Caption comes from `--message` or `reply.text`; empty caption is allowed.
-- Logging: non-verbose shows `↩️`/`✅`; verbose includes size and source path/URL.
+
+`channels.whatsapp.mediaMaxMb` (default 50MB) limits every type of media.
+
+- **Images** are optimized to fit the limit. Opaque images become JPEG, at most 2048px on the long side. Images with transparency stay PNG. A JPEG, PNG, or WebP that is already small enough is sent unchanged.
+- **GIFs and animated WebP** are sent unchanged, or rejected if too large.
+- **Audio** is sent as a voice note. OpenClaw converts it to Opus/OGG with `ffmpeg`, up to 20 minutes, unless it is already OGG or Opus. With `--force-document`, the original file is sent as a document instead.
+- **Video** is sent unchanged. To loop it like a GIF, send an MP4 with `--gif-playback` (`gifPlayback: true`).
+- **Documents** keep their filename when available.
 
 ## Auto-Reply Pipeline
-- `getReplyFromConfig` returns `{ text?, mediaUrl?, mediaUrls? }`.
-- When media is present, the web sender resolves local paths or URLs using the same pipeline as `openclaw message send`.
-- Multiple media entries are sent sequentially if provided.
 
-## Inbound Media to Commands (Pi)
-- When inbound web messages include media, OpenClaw downloads to a temp file and exposes templating variables:
-  - `{{MediaUrl}}` pseudo-URL for the inbound media.
-  - `{{MediaPath}}` local temp path written before running the command.
-- When a per-session Docker sandbox is enabled, inbound media is copied into the sandbox workspace and `MediaPath`/`MediaUrl` are rewritten to a relative path like `media/inbound/<filename>`.
-- Media understanding (if configured via `tools.media.*` or shared `tools.media.models`) runs before templating and can insert `[Image]`, `[Audio]`, and `[Video]` blocks into `Body`.
-  - Audio sets `{{Transcript}}` and uses the transcript for command parsing so slash commands still work.
-  - Video and image descriptions preserve any caption text for command parsing.
-- By default only the first matching image/audio/video attachment is processed; set `tools.media.<cap>.attachments` to process multiple attachments.
+- A reply can carry `text`, `mediaUrl`, and `mediaUrls`. Several files are sent one at a time.
+- Image syntax inside code stays as text. It is not sent as an attachment.
 
-## Limits & Errors
-**Outbound send caps (WhatsApp web send)**
-- Images: ~6 MB cap after recompression.
-- Audio/voice/video: 16 MB cap; documents: 100 MB cap.
-- Oversize or unreadable media → clear error in logs and the reply is skipped.
+## Inbound Media To Commands
 
-**Media understanding caps (transcription/description)**
-- Image default: 10 MB (`tools.media.image.maxBytes`).
-- Audio default: 20 MB (`tools.media.audio.maxBytes`).
-- Video default: 50 MB (`tools.media.video.maxBytes`).
-- Oversize media skips understanding, but replies still go through with the original body.
+- OpenClaw saves inbound media to a local file and sets these template variables:
+  - `{{AttachmentUrl}}` — original URL or provider reference.
+  - `{{AttachmentPath}}` — local file path.
+  - `{{AttachmentContentType}}` — MIME content type.
+  - `{{AttachmentDir}}` — directory containing the local path.
+  - `{{AttachmentIndex}}` — attachment number, starting at zero.
+- By default, OpenClaw keeps these files. To remove old ones automatically, set `attachments.ttlHours` (1-168). Files that a turn is using are not removed.
+- When file tools are limited to the workspace, or the session has its own Docker sandbox, the files are placed inside the workspace, for example at `media/inbound/<filename>`. Sessions that share a workspace can find each other's files; use separate sandboxes to isolate them.
+- If you tighten [session permissions](/gateway/permission-modes) and the agent can no longer read a file, attach it again.
+- `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}` are deprecated aliases for the `{{Attachment*}}` names; migrate to the new names. See [Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection).
+- [Media understanding](/nodes/media-understanding) can replace media with an `[Image]`, `[Audio]`, or `[Video]` text block before the agent runs. By default it handles only the first attachment of each type.
 
-## Notes for Tests
-- Cover send + reply flows for image/audio/document cases.
-- Validate recompression for images (size bound) and voice-note flag for audio.
-- Ensure multi-media replies fan out as sequential sends.
+## Limits and errors
+
+**Sending on WhatsApp:** `channels.whatsapp.mediaMaxMb` (default 50MB) applies to every type. Media that is too large or cannot be read logs an error, and the reply is skipped.
+
+**Default limits by type,** when the channel sets none: 16MB for audio and video, and 100MB for documents.
+
+**Media understanding:**
+
+| Type  | Default limit | Setting                      |
+| ----- | ------------- | ---------------------------- |
+| Image | 10MB          | `tools.media.image.maxBytes` |
+| Audio | 20MB          | `tools.media.audio.maxBytes` |
+| Video | 50MB          | `tools.media.video.maxBytes` |
+
+An entry in `tools.media.models[]` can set its own `maxBytes`. Media above the limit is not described, but the agent still replies.
+
+`agents.defaults.imageQuality` applies only to the image tool.
+
+## Related
+
+- [Camera capture](/nodes/camera)
+- [Media understanding](/nodes/media-understanding)
+- [Media playback](/nodes/media-playback)
+- [Audio and voice notes](/nodes/audio)

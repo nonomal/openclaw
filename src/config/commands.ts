@@ -1,38 +1,56 @@
-import type { ChannelId } from "../channels/plugins/types.js";
-import { normalizeChannelId } from "../channels/plugins/index.js";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getLoadedChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
+import { resolveReadOnlyChannelCommandDefaults } from "../channels/plugins/read-only-command-defaults.js";
+import type { ChannelId } from "../channels/plugins/types.public.js";
 import type { NativeCommandsSetting } from "./types.js";
+import type { OpenClawConfig } from "./types.openclaw.js";
 
-function resolveAutoDefault(providerId?: ChannelId): boolean {
-  const id = normalizeChannelId(providerId);
-  if (!id) return false;
-  if (id === "discord" || id === "telegram") return true;
-  if (id === "slack") return false;
-  return false;
-}
-
-export function resolveNativeSkillsEnabled(params: {
+type NativeCommandSettingParams = {
   providerId: ChannelId;
   providerSetting?: NativeCommandsSetting;
   globalSetting?: NativeCommandsSetting;
-}): boolean {
-  const { providerId, providerSetting, globalSetting } = params;
-  const setting = providerSetting === undefined ? globalSetting : providerSetting;
-  if (setting === true) return true;
-  if (setting === false) return false;
-  return resolveAutoDefault(providerId);
+  env?: NodeJS.ProcessEnv;
+  stateDir?: string;
+  workspaceDir?: string;
+  config?: OpenClawConfig;
+  autoDefault?: boolean;
+};
+
+export function resolveNativeSkillsEnabled(params: NativeCommandSettingParams): boolean {
+  return resolveNativeCommandSetting(params, "nativeSkills");
 }
 
-export function resolveNativeCommandsEnabled(params: {
-  providerId: ChannelId;
-  providerSetting?: NativeCommandsSetting;
-  globalSetting?: NativeCommandsSetting;
-}): boolean {
-  const { providerId, providerSetting, globalSetting } = params;
+export function resolveNativeCommandsEnabled(params: NativeCommandSettingParams): boolean {
+  return resolveNativeCommandSetting(params, "native");
+}
+
+function resolveNativeCommandSetting(
+  params: NativeCommandSettingParams,
+  kind: "native" | "nativeSkills",
+): boolean {
+  const { providerId, providerSetting, globalSetting, ...options } = params;
   const setting = providerSetting === undefined ? globalSetting : providerSetting;
-  if (setting === true) return true;
-  if (setting === false) return false;
-  // auto or undefined -> heuristic
-  return resolveAutoDefault(providerId);
+  if (typeof setting === "boolean") {
+    return setting;
+  }
+  const id = normalizeChannelId(providerId) ?? normalizeOptionalLowercaseString(providerId);
+  if (!id) {
+    return false;
+  }
+  if (typeof options.autoDefault === "boolean") {
+    return options.autoDefault;
+  }
+  const commandDefaults =
+    getLoadedChannelPlugin(id)?.commands ??
+    (options.config
+      ? resolveReadOnlyChannelCommandDefaults(id, {
+          ...options,
+          config: options.config,
+        })
+      : undefined);
+  return kind === "native"
+    ? commandDefaults?.nativeCommandsAutoEnabled === true
+    : commandDefaults?.nativeSkillsAutoEnabled === true;
 }
 
 export function isNativeCommandsExplicitlyDisabled(params: {
@@ -40,7 +58,5 @@ export function isNativeCommandsExplicitlyDisabled(params: {
   globalSetting?: NativeCommandsSetting;
 }): boolean {
   const { providerSetting, globalSetting } = params;
-  if (providerSetting === false) return true;
-  if (providerSetting === undefined) return globalSetting === false;
-  return false;
+  return providerSetting === false || (providerSetting === undefined && globalSetting === false);
 }

@@ -4,52 +4,44 @@ read_when:
   - You want to connect OpenClaw to LINE
   - You need LINE webhook + credential setup
   - You want LINE-specific message options
+title: LINE
 ---
 
-# LINE (plugin)
+The official LINE plugin receives LINE Messaging API webhooks on the Gateway. It supports direct messages, group chats, media, locations, Flex messages, template messages, quick replies, and quote replies (same chat only). It does not support reactions or threads.
 
-LINE connects to OpenClaw via the LINE Messaging API. The plugin runs as a webhook
-receiver on the gateway and uses your channel access token + channel secret for
-authentication.
-
-Status: supported via plugin. Direct messages, group chats, media, locations, Flex
-messages, template messages, and quick replies are supported. Reactions and threads
-are not supported.
-
-## Plugin required
-
-Install the LINE plugin:
+## Install
 
 ```bash
 openclaw plugins install @openclaw/line
 ```
 
-Local checkout (when running from a git repo):
-
-```bash
-openclaw plugins install ./extensions/line
-```
-
 ## Setup
 
-1) Create a LINE Developers account and open the Console:
-   https://developers.line.biz/console/
-2) Create (or pick) a Provider and add a **Messaging API** channel.
-3) Copy the **Channel access token** and **Channel secret** from the channel settings.
-4) Enable **Use webhook** in the Messaging API settings.
-5) Set the webhook URL to your gateway endpoint (HTTPS required):
+1. Create a LINE Developers account and open the Console:
+   [https://developers.line.biz/console/](https://developers.line.biz/console/)
+2. Create (or pick) a Provider and add a **Messaging API** channel.
+3. Copy the **Channel access token** and **Channel secret** from the channel settings.
+4. Enable **Use webhook** in the Messaging API settings.
+5. Set the webhook URL to your Gateway endpoint (HTTPS required):
 
-```
+```text
 https://gateway-host/line/webhook
 ```
 
-The gateway responds to LINE’s webhook verification (GET) and inbound events (POST).
-If you need a custom path, set `channels.line.webhookPath` or
-`channels.line.accounts.<id>.webhookPath` and update the URL accordingly.
+For a custom path, set `channels.line.webhookPath` or `channels.line.accounts.<id>.webhookPath` and update the URL. Webhook bodies are limited to 64 KB. Events in LINE's `standby` mode get no reply.
+
+## Inbound durability
+
+Enable **Webhook redelivery** in the LINE Developers Console so LINE re-sends events OpenClaw could not save. [LINE redelivery](https://developers.line.biz/en/docs/messaging-api/receiving-messages/#webhook-redelivery) is best effort; events may arrive late, out of order, or twice.
+
+- OpenClaw answers `200` only after an event is saved, with the header `x-openclaw-delivery-accepted: durable`. Verification pings, standby-only batches, and errors omit the header. If saving fails, the webhook returns `500`.
+- Failed deliveries are retried, including after a Gateway restart, and delay later events in that chat. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
+- `invalid-event`, `delivery-side-effects-committed`, and `authentication-failed` (LINE API 401/403) dead-letter immediately.
+- A crash during delivery can replay the turn.
+
+To recover dead-lettered events, see [Troubleshooting](#troubleshooting).
 
 ## Configure
-
-Minimal config:
 
 ```json5
 {
@@ -58,29 +50,19 @@ Minimal config:
       enabled: true,
       channelAccessToken: "LINE_CHANNEL_ACCESS_TOKEN",
       channelSecret: "LINE_CHANNEL_SECRET",
-      dmPolicy: "pairing"
-    }
-  }
+      dmPolicy: "pairing",
+    },
+  },
 }
 ```
 
-Env vars (default account only):
+For public DMs, set `dmPolicy: "open"` and `allowFrom: ["*"]`.
 
-- `LINE_CHANNEL_ACCESS_TOKEN`
-- `LINE_CHANNEL_SECRET`
+Credentials resolve in this order:
 
-Token/secret files:
-
-```json5
-{
-  channels: {
-    line: {
-      tokenFile: "/path/to/line-token.txt",
-      secretFile: "/path/to/line-secret.txt"
-    }
-  }
-}
-```
+1. Inline `channelAccessToken` and `channelSecret`
+2. `tokenFile` and `secretFile`, which must be regular files (symlinks are rejected)
+3. `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_CHANNEL_SECRET` env vars (default account only)
 
 Multiple accounts:
 
@@ -92,92 +74,206 @@ Multiple accounts:
         marketing: {
           channelAccessToken: "...",
           channelSecret: "...",
-          webhookPath: "/line/marketing"
-        }
-      }
-    }
-  }
+          webhookPath: "/line/marketing",
+        },
+      },
+    },
+  },
 }
 ```
 
 ## Access control
 
-Direct messages default to pairing. Unknown senders get a pairing code and their
-messages are ignored until approved.
+Direct messages default to pairing. Messages from unknown senders are ignored until you approve their code:
 
 ```bash
 openclaw pairing list line
 openclaw pairing approve line <CODE>
 ```
 
-Allowlists and policies:
+| Key under `channels.line` | Values                                                                                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dmPolicy`                | `pairing \| allowlist \| open \| disabled` (default `pairing`)                                                                                                          |
+| `allowFrom`               | LINE user IDs for DMs. `dmPolicy: "open"` requires `["*"]`                                                                                                              |
+| `groupPolicy`             | `allowlist \| open \| disabled` (default `allowlist`, also when `channels.line` is missing entirely)                                                                    |
+| `groupAllowFrom`          | LINE user IDs for groups. DM `allowFrom` entries do not admit group senders. With `allowlist`, set this or a per-group `allowFrom`; an empty list blocks group messages |
+| `groups.<groupId>`        | Per-group `allowFrom`, `enabled`, `requireMention`, `systemPrompt`, `skills`                                                                                            |
+| `groups."*"`              | Defaults for every group and room. A named entry overrides it field by field                                                                                            |
 
-- `channels.line.dmPolicy`: `pairing | allowlist | open | disabled`
-- `channels.line.allowFrom`: allowlisted LINE user IDs for DMs
-- `channels.line.groupPolicy`: `allowlist | open | disabled`
-- `channels.line.groupAllowFrom`: allowlisted LINE user IDs for groups
-- Per-group overrides: `channels.line.groups.<groupId>.allowFrom`
+Allowlists also accept `accessGroup:<name>` ([Access groups](/channels/access-groups)). LINE IDs are case-sensitive: users are `U` + 32 hex chars, groups `C` + 32, rooms `R` + 32. See [Groups](/channels/groups) for shared rules.
 
-LINE IDs are case-sensitive. Valid IDs look like:
+Quoting one of the bot's recent messages counts as a mention. Set `channels.defaults.implicitMentions.quotedBot: false` to require an explicit mention; LINE has no channel-level `implicitMentions`. Quoting messages from before the last Gateway restart does not count.
 
-- User: `U` + 32 hex chars
-- Group: `C` + 32 hex chars
-- Room: `R` + 32 hex chars
+## Directory
+
+`openclaw directory peers list --channel line` lists configured user IDs. `openclaw directory groups list --channel line` lists configured group and room IDs. Both read config only: no live LINE roster, pairing approvals, `*`, or `accessGroup:<name>` entries. See [Directory](/cli/directory).
+
+## Group join introductions
+
+When the bot joins an allowed group or multi-person room, it posts one introduction and asks what the room wants from it. Set `channels.line.joinIntro: false` (or `channels.line.accounts.<accountId>.joinIntro`) to disable this. See [group join introductions](/channels#group-join-introductions).
 
 ## Message behavior
 
-- Text is chunked at 5000 characters.
-- Markdown formatting is stripped; code blocks and tables are converted into Flex
-  cards when possible.
-- Streaming responses are buffered; LINE receives full chunks with a loading
-  animation while the agent works.
-- Media downloads are capped by `channels.line.mediaMaxMb` (default 10).
+- Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- The loading animation shows only in one-to-one chats.
+- `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
+- `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
+- Several images sent in one action are combined into one turn; an incomplete set is delivered after a few seconds. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
 
-## Channel data (rich messages)
+`channels.line.responsePrefix` adds a prefix to reply text. Override it for one
+account with `channels.line.accounts.<accountId>.responsePrefix`; set `""` to
+disable an inherited prefix. See [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+for `"auto"` and template values.
 
-Use `channelData.line` to send quick replies, locations, Flex cards, or template
-messages.
+## Reply quoting
+
+`channels.line.replyToMode` controls native quote replies. Per account: `channels.line.accounts.<id>.replyToMode`.
+
+| Value             | Behavior                                                            |
+| ----------------- | ------------------------------------------------------------------- |
+| `"off"` (default) | Do not quote automatically. An explicit agent reply tag still works |
+| `"first"`         | Quote only the first reply of a turn                                |
+| `"all"`           | Quote every reply of a turn                                         |
+
+`"batched"` and `replyToModeByChatType` are rejected on LINE.
+
+A reply is sent unquoted when:
+
+- The quoted message is not text, image, video, or sticker.
+- The reply contains only Flex cards, media, or location pins.
+- It answers one of the bot's own messages, a skipped group-history message, or a button tap.
+- The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
+- LINE rejects the quote with HTTP 400.
+
+## Block streaming
+
+Block streaming sends each completed assistant block as its own LINE message. It is off by default. Each block counts against the monthly quota.
+
+```json5
+{ channels: { line: { streaming: { block: { enabled: true } } } } }
+```
+
+| Setting                          | Effect                                                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `streaming.block.enabled: true`  | Send completed blocks as they finish, whatever the agent default is                                         |
+| `streaming.block.enabled: false` | Keep LINE on whole replies even when the agent default is `on`                                              |
+| unset (default)                  | Follow `agents.defaults.blockStreamingDefault`                                                              |
+| `streaming.block.coalesce`       | Merge small blocks (`minChars`, default 800; `maxChars`; `idleMs`). Raise `minChars` to send fewer messages |
+| `streaming.chunkMode`            | `length` (default) or `newline` to split on paragraph boundaries                                            |
+
+Per-account override: `channels.line.accounts.<id>.streaming`. LINE cannot edit sent messages, so there is no `streaming.mode` or `streaming.preview`. See [Streaming](/concepts/streaming).
+
+## Structured rich messages
+
+Use the shared presentation fields for portable choices. `buttons` blocks become a Flex card; `select` blocks become quick replies. LINE shows at most 13 quick replies per message, with labels cut to 20 characters; overflow options are listed in the text.
 
 ```json5
 {
-  text: "Here you go",
+  action: "send",
+  message: "Choose an action",
+  presentation: {
+    title: "Menu",
+    blocks: [
+      {
+        type: "buttons",
+        buttons: [
+          { label: "Status", action: { type: "command", command: "/status" } },
+          { label: "Website", action: { type: "url", url: "https://example.com" } },
+        ],
+      },
+      {
+        type: "select",
+        placeholder: "Pick one",
+        options: [
+          { label: "Alpha", action: { type: "callback", value: "alpha" } },
+          { label: "Help", action: { type: "command", command: "/help" } },
+        ],
+      },
+    ],
+  },
+}
+```
+
+LINE does not expose the built-in [`ask_user`](/tools/ask-user) tool; the agent asks in ordinary messages. In direct chats, a runtime question with a single select and two to four distinct options gets tappable options. Answer anything else, including group and room questions, by typing the option text. A late tap gets `That question is no longer waiting for an answer.`
+
+LINE-only output uses `channelData.line` on `message(action="send")`: one location and/or one `card`.
+
+```json5
+{
+  action: "send",
+  message: "Here you go",
   channelData: {
     line: {
-      quickReplies: ["Status", "Help"],
       location: {
         title: "Office",
         address: "123 Main St",
         latitude: 35.681236,
-        longitude: 139.767125
+        longitude: 139.767125,
       },
-      flexMessage: {
-        altText: "Status card",
-        contents: { /* Flex payload */ }
+      card: {
+        type: "event",
+        title: "Team meeting",
+        date: "2026-08-18",
+        time: "10:00",
+        location: "Conference room",
+        description: "Weekly planning",
       },
-      templateMessage: {
-        type: "confirm",
-        text: "Proceed?",
-        confirmLabel: "Yes",
-        confirmData: "yes",
-        cancelLabel: "No",
-        cancelData: "no"
-      }
-    }
-  }
+    },
+  },
 }
 ```
 
-The LINE plugin also ships a `/card` command for Flex message presets:
+Other card shapes:
 
+```json5 validate=false
+{ type: "media_player", title: "Song", artist: "Artist", source: "Living Room", status: "playing", imageUrl: "https://example.com/cover.jpg" }
+{ type: "agenda", title: "Today", events: [{ title: "Standup", time: "09:00", location: "Online" }] }
+{ type: "device", name: "TV", deviceType: "Streaming box", status: "Playing", controls: [{ label: "Pause", action: "pause" }] }
+{ type: "appletv_remote", name: "Living Room", status: "Playing" }
 ```
-/card info "Welcome" "Thanks for joining!"
-```
+
+Double-bracket strings such as `[[buttons: ...]]` are plain text. The plugin also ships a `/card` command for Flex presets, for example `/card info "Welcome" "Thanks for joining!"`.
+
+Card images and icons must use HTTPS; invalid ones are removed. Camera, photo-library, and location actions work only as quick replies.
+
+## ACP support
+
+`/acp spawn <agent> --bind here` binds the current LINE chat to an ACP session. See [ACP agents](/tools/acp-agents).
+
+## Outbound media
+
+Media URLs must be public HTTPS, at most 2000 characters. Private-network hosts are rejected.
+
+- **Images**: the preview defaults to the media URL.
+- **Videos**: require `channelData.line.previewImageUrl`.
+- **Audio**: duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
+
+Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links.
+
+To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS origin and forward `/line/media/` to the Gateway, which must be running. Anyone holding a file's secret URL can fetch it for 10 minutes. At most 64 files and 64 MiB are held at once; beyond that a send fails.
 
 ## Troubleshooting
 
-- **Webhook verification fails:** ensure the webhook URL is HTTPS and the
+- **Webhook verification fails:** check that the webhook URL is HTTPS and the
   `channelSecret` matches the LINE console.
-- **No inbound events:** confirm the webhook path matches `channels.line.webhookPath`
-  and that the gateway is reachable from LINE.
-- **Media download errors:** raise `channels.line.mediaMaxMb` if media exceeds the
-  default limit.
+- **No inbound events:** run `openclaw channels status --probe`. It reports whether the webhook URL is registered and **Use webhook** is on. If both are, confirm the path matches `channels.line.webhookPath` and LINE can reach the Gateway.
+- **Media download errors:** raise `channels.line.mediaMaxMb`.
+- **Pushes refused with HTTP 429:** this can be a rate limit or the monthly quota. Run `openclaw channels status --channel line --probe --json`; `quota` shows `used` and `limit` (missing means unknown). Replies do not use the monthly push allowance. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- **Bot silently skips messages:** look for `line: spooled update <id> ... dead-lettered` and its reason in `openclaw logs`. Fix the cause, then list and resubmit ([Inbound dead letters](/cli/channels#inbound-dead-letters)):
+
+  ```bash
+  openclaw channels dead-letters list --channel line --account default
+  openclaw channels dead-letters resubmit <event-id> --channel line --account default
+  ```
+
+  Never resubmit `delivery-side-effects-committed`: it repeats work already done, such as a second reply.
+
+- **`handler-timeout` retries:** delivery stalled before the agent turn started, usually during inbound media download. Check `openclaw logs --follow` around the event id.
+
+## Related
+
+- [Channels Overview](/channels) — all supported channels
+- [Pairing](/channels/pairing) — DM authentication and pairing flow
+- [Groups](/channels/groups) — group chat behavior and mention gating
+- [Channel routing](/channels/channel-routing) — session routing for messages
+- [Security](/gateway/security) — access model and hardening

@@ -2,166 +2,164 @@
 summary: "Zalo bot support status, capabilities, and configuration"
 read_when:
   - Working on Zalo features or webhooks
+title: "Zalo"
 ---
-# Zalo (Bot API)
 
-Status: experimental. Direct messages only; groups coming soon per Zalo docs.
+Status: experimental. The Zalo channel lets the Gateway run a Zalo bot for direct messages and group chats.
 
-## Plugin required
-Zalo ships as a plugin and is not bundled with the core install.
-- Install via CLI: `openclaw plugins install @openclaw/zalo`
-- Or select **Zalo** during onboarding and confirm the install prompt
-- Details: [Plugins](/plugin)
+This page covers **Zalo Bot Creator / Marketplace bots**. Zalo Official Account (OA) bots are a different product and may behave differently.
 
-## Quick setup (beginner)
-1) Install the Zalo plugin:
-   - From a source checkout: `openclaw plugins install ./extensions/zalo`
-   - From npm (if published): `openclaw plugins install @openclaw/zalo`
-   - Or pick **Zalo** in onboarding and confirm the install prompt
-2) Set the token:
-   - Env: `ZALO_BOT_TOKEN=...`
-   - Or config: `channels.zalo.botToken: "..."`.
-3) Restart the gateway (or finish onboarding).
-4) DM access is pairing by default; approve the pairing code on first contact.
+## Bundled plugin
+
+Zalo is bundled with OpenClaw, so most installs need nothing extra.
+
+On a custom install that excludes Zalo, install the npm package:
+
+- Install: `openclaw plugins install @openclaw/zalo`
+- Pinned version: `openclaw plugins install @openclaw/zalo@<version>` (pin only for reproducible installs)
+- From a local checkout: `openclaw plugins install ./path/to/local/zalo-plugin`
+- Details: [Plugins](/tools/plugin)
+
+## Quick setup
+
+1. Create a bot at [https://bot.zaloplatforms.com](https://bot.zaloplatforms.com) and copy its token (`numeric_id:secret`). For Marketplace bots, the token may appear in the bot's welcome message.
+2. Set the token, either as env `ZALO_BOT_TOKEN=...` (default account only) or in config.
+3. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload). If you changed the service environment, restart the Gateway to load it.
+4. Approve the pairing code on first DM contact (default DM policy is pairing).
 
 Minimal config:
-```json5
-{
-  channels: {
-    zalo: {
-      enabled: true,
-      botToken: "12345689:abc-xyz",
-      dmPolicy: "pairing"
-    }
-  }
-}
-```
-
-## What it is
-Zalo is a Vietnam-focused messaging app; its Bot API lets the Gateway run a bot for 1:1 conversations.
-It is a good fit for support or notifications where you want deterministic routing back to Zalo.
-- A Zalo Bot API channel owned by the Gateway.
-- Deterministic routing: replies go back to Zalo; the model never chooses channels.
-- DMs share the agent's main session.
-- Groups are not yet supported (Zalo docs state "coming soon").
-
-## Setup (fast path)
-
-### 1) Create a bot token (Zalo Bot Platform)
-1) Go to **https://bot.zaloplatforms.com** and sign in.
-2) Create a new bot and configure its settings.
-3) Copy the bot token (format: `12345689:abc-xyz`).
-
-### 2) Configure the token (env or config)
-Example:
 
 ```json5
 {
   channels: {
     zalo: {
       enabled: true,
-      botToken: "12345689:abc-xyz",
-      dmPolicy: "pairing"
-    }
-  }
+      accounts: {
+        default: {
+          botToken: "12345689:abc-xyz",
+          dmPolicy: "pairing",
+        },
+      },
+    },
+  },
 }
 ```
 
-Env option: `ZALO_BOT_TOKEN=...` (works for the default account only).
+For several bots, add more entries under `channels.zalo.accounts.<id>`, each with its own `botToken` and `name`.
 
-Multi-account support: use `channels.zalo.accounts` with per-account tokens and optional `name`.
-
-3) Restart the gateway. Zalo starts when a token is resolved (env or config).
-4) DM access defaults to pairing. Approve the code when the bot is first contacted.
-
-## How it works (behavior)
-- Inbound messages are normalized into the shared channel envelope with media placeholders.
-- Replies always route back to the same Zalo chat.
-- Long-polling by default; webhook mode available with `channels.zalo.webhookUrl`.
+<a id="how-it-works" />
+<a id="what-it-is" />
 
 ## Limits
-- Outbound text is chunked to 2000 characters (Zalo API limit).
-- Media downloads/uploads are capped by `channels.zalo.mediaMaxMb` (default 5).
-- Streaming is blocked by default due to the 2000 char limit making streaming less useful.
 
-## Access control (DMs)
+| Limit                         | Value                                                    |
+| ----------------------------- | -------------------------------------------------------- |
+| Outbound text chunk size      | 2000 characters (Zalo API limit)                         |
+| Media size (inbound/outbound) | `channels.zalo.mediaMaxMb`, default `5` MB               |
+| Webhook request body          | 1 MB, 30s read timeout                                   |
+| Webhook rate limit            | 120 requests / 60s per path and client IP, then HTTP 429 |
 
-### DM access
-- Default: `channels.zalo.dmPolicy = "pairing"`. Unknown senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
-- Approve via:
+## Access control
+
+### Direct messages
+
+- `channels.zalo.dmPolicy`: `pairing` (default) | `allowlist` | `open` | `disabled`.
+- Pairing: unknown senders get a pairing code. Messages are ignored until approved. Codes expire after 1 hour.
   - `openclaw pairing list zalo`
   - `openclaw pairing approve zalo <CODE>`
-- Pairing is the default token exchange. Details: [Pairing](/start/pairing)
-- `channels.zalo.allowFrom` accepts numeric user IDs (no username lookup available).
+  - Details: [Pairing](/channels/pairing)
+- `channels.zalo.allowFrom` accepts numeric Zalo user IDs (no username lookup). `open` requires `"*"`.
+
+### Groups
+
+Groups always require an @mention. This cannot be changed. Group policy also applies:
+
+- `channels.zalo.groupPolicy`: `open` | `allowlist` | `disabled`.
+- `channels.zalo.groupAllowFrom` restricts which sender IDs can trigger the bot in groups. Falls back to `allowFrom` when unset.
+- When `groupPolicy` is unset, it is `open` if `channels.zalo` is configured. Without a `channels.zalo` block, it is `allowlist`.
+- Some Marketplace bots cannot be added to a group at all. That is a Zalo restriction; check the bot's Zalo Bot Platform settings.
 
 ## Long-polling vs webhook
-- Default: long-polling (no public URL required).
-- Webhook mode: set `channels.zalo.webhookUrl` and `channels.zalo.webhookSecret`.
-  - The webhook secret must be 8-256 characters.
-  - Webhook URL must use HTTPS.
-  - Zalo sends events with `X-Bot-Api-Secret-Token` header for verification.
-  - Gateway HTTP handles webhook requests at `channels.zalo.webhookPath` (defaults to the webhook URL path).
 
-**Note:** getUpdates (polling) and webhook are mutually exclusive per Zalo API docs.
+- Default: long-polling. No public URL is required.
+- Webhook mode: set `channels.zalo.webhookUrl` and `channels.zalo.webhookSecret`. Zalo does not allow polling and a webhook at the same time.
+  - The URL must use HTTPS, and the secret must be 8-256 characters.
+  - The Gateway listens at `channels.zalo.webhookPath`, which defaults to the path of the webhook URL.
+  - Zalo sends the secret in the `X-Bot-Api-Secret-Token` header. A proxy must keep that header and `Content-Type: application/json`.
+  - A `200` with the header `x-openclaw-delivery-accepted: durable` means OpenClaw stored the event. A storage failure returns HTTP 500.
 
-## Supported message types
-- **Text messages**: Full support with 2000 character chunking.
-- **Image messages**: Download and process inbound images; send images via `sendPhoto`.
-- **Stickers**: Logged but not fully processed (no agent response).
-- **Unsupported types**: Logged (e.g., messages from protected users).
+An authorized sender can send `/stop` to interrupt a running turn.
+
+<a id="supported-message-types" />
 
 ## Capabilities
-| Feature | Status |
-|---------|--------|
-| Direct messages | ✅ Supported |
-| Groups | ❌ Coming soon (per Zalo docs) |
-| Media (images) | ✅ Supported |
-| Reactions | ❌ Not supported |
-| Threads | ❌ Not supported |
-| Polls | ❌ Not supported |
-| Native commands | ❌ Not supported |
-| Streaming | ⚠️ Blocked (2000 char limit) |
+
+| Feature                  | Status                                                       |
+| ------------------------ | ------------------------------------------------------------ |
+| Direct messages          | Supported                                                    |
+| Groups                   | Supported (mention required)                                 |
+| Text                     | Supported, chunked to 2000 characters                        |
+| Media (inbound/outbound) | Supported, capped by `mediaMaxMb`                            |
+| Photo captions           | Supported, cut to 2000 characters                            |
+| Link previews            | Text only. An event without text is logged and gets no reply |
+| Reply-to / quote         | Not used                                                     |
+| Reactions, threads       | Not supported                                                |
+| Polls, native commands   | Not supported                                                |
 
 ## Delivery targets (CLI/cron)
-- Use a chat id as the target.
-- Example: `openclaw message send --channel zalo --target 123456789 --message "hi"`.
+
+Use a chat ID as the target. Zalo chat IDs do not show whether a chat is a group, so a bare ID is a direct chat. Prefix a group chat ID with `group:`:
+
+```bash
+openclaw message send --channel zalo --target 123456789 --message "hi"
+openclaw message send --channel zalo --target group:987654321 --message "hi"
+```
 
 ## Troubleshooting
 
-**Bot doesn't respond:**
-- Check that the token is valid: `openclaw channels status --probe`
-- Verify the sender is approved (pairing or allowFrom)
+**Bot does not respond:**
+
+- Check the token: `openclaw channels status --probe`
+- Verify the sender is approved (pairing or `allowFrom`)
 - Check gateway logs: `openclaw logs --follow`
 
 **Webhook not receiving events:**
-- Ensure webhook URL uses HTTPS
-- Verify secret token is 8-256 characters
-- Confirm the gateway HTTP endpoint is reachable on the configured path
-- Check that getUpdates polling is not running (they're mutually exclusive)
 
-## Configuration reference (Zalo)
+- Confirm the webhook URL uses HTTPS
+- Confirm the secret is 8-256 characters
+- Confirm the gateway HTTP endpoint is reachable on the configured path
+- Confirm no other process is polling with the same token
+- A burst of requests can return HTTP 429 (120 requests / 60s per path+IP). Back off and retry
+
+## Configuration reference
+
 Full configuration: [Configuration](/gateway/configuration)
 
-Provider options:
-- `channels.zalo.enabled`: enable/disable channel startup.
-- `channels.zalo.botToken`: bot token from Zalo Bot Platform.
-- `channels.zalo.tokenFile`: read token from file path.
-- `channels.zalo.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing).
-- `channels.zalo.allowFrom`: DM allowlist (user IDs). `open` requires `"*"`. The wizard will ask for numeric IDs.
-- `channels.zalo.mediaMaxMb`: inbound/outbound media cap (MB, default 5).
-- `channels.zalo.webhookUrl`: enable webhook mode (HTTPS required).
-- `channels.zalo.webhookSecret`: webhook secret (8-256 chars).
-- `channels.zalo.webhookPath`: webhook path on the gateway HTTP server.
-- `channels.zalo.proxy`: proxy URL for API requests.
+| Setting                                      | Description                                       | Default               |
+| -------------------------------------------- | ------------------------------------------------- | --------------------- |
+| `channels.zalo.enabled`                      | Enable/disable channel startup                    | `true`                |
+| `channels.zalo.accounts.<id>.botToken`       | Bot token from Zalo Bot Platform                  | -                     |
+| `channels.zalo.accounts.<id>.tokenFile`      | Read token from a file (symlinks rejected)        | -                     |
+| `channels.zalo.accounts.<id>.name`           | Display name                                      | -                     |
+| `channels.zalo.accounts.<id>.enabled`        | Enable/disable this account                       | `true`                |
+| `channels.zalo.accounts.<id>.dmPolicy`       | Per-account DM policy                             | `pairing`             |
+| `channels.zalo.accounts.<id>.allowFrom`      | DM allowlist (user IDs)                           | -                     |
+| `channels.zalo.accounts.<id>.groupPolicy`    | Per-account group policy                          | see [Groups](#groups) |
+| `channels.zalo.accounts.<id>.groupAllowFrom` | Group sender allowlist; falls back to `allowFrom` | -                     |
+| `channels.zalo.accounts.<id>.mediaMaxMb`     | Inbound/outbound media cap (MB)                   | `5`                   |
+| `channels.zalo.accounts.<id>.webhookUrl`     | Enable webhook mode (HTTPS required)              | -                     |
+| `channels.zalo.accounts.<id>.webhookSecret`  | Webhook secret (8-256 chars)                      | -                     |
+| `channels.zalo.accounts.<id>.webhookPath`    | Webhook path on the gateway HTTP server           | webhook URL path      |
+| `channels.zalo.accounts.<id>.proxy`          | Proxy URL for API requests                        | -                     |
+| `channels.zalo.accounts.<id>.responsePrefix` | Outbound response prefix override                 | -                     |
+| `channels.zalo.defaultAccount`               | Default account when multiple are configured      | `default`             |
 
-Multi-account options:
-- `channels.zalo.accounts.<id>.botToken`: per-account token.
-- `channels.zalo.accounts.<id>.tokenFile`: per-account token file.
-- `channels.zalo.accounts.<id>.name`: display name.
-- `channels.zalo.accounts.<id>.enabled`: enable/disable account.
-- `channels.zalo.accounts.<id>.dmPolicy`: per-account DM policy.
-- `channels.zalo.accounts.<id>.allowFrom`: per-account allowlist.
-- `channels.zalo.accounts.<id>.webhookUrl`: per-account webhook URL.
-- `channels.zalo.accounts.<id>.webhookSecret`: per-account webhook secret.
-- `channels.zalo.accounts.<id>.webhookPath`: per-account webhook path.
-- `channels.zalo.accounts.<id>.proxy`: per-account proxy URL.
+The flat keys, such as `channels.zalo.botToken` and `channels.zalo.dmPolicy`, are a legacy shorthand for a single account. Both forms work.
+
+## Related
+
+- [Channels Overview](/channels) - all supported channels
+- [Pairing](/channels/pairing) - DM authentication and pairing flow
+- [Groups](/channels/groups) - group chat behavior and mention gating
+- [Channel routing](/channels/channel-routing) - session routing for messages
+- [Security](/gateway/security) - access model and hardening

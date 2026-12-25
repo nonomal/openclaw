@@ -1,110 +1,101 @@
 ---
-summary: "Node discovery and transports (Bonjour, Tailscale, SSH) for finding the gateway"
+summary: "Node discovery and transports (Bonjour, Tailscale, SSH) for finding the Gateway"
 read_when:
-  - Implementing or changing Bonjour discovery/advertising
-  - Adjusting remote connection modes (direct vs SSH)
-  - Designing node discovery + pairing for remote nodes
+  - An app cannot find your Gateway on the network
+  - Choosing between a direct connection and SSH
+  - Turning network discovery on or off
+title: "Discovery and transports"
 ---
-# Discovery & transports
 
-OpenClaw has two distinct problems that look similar on the surface:
+The macOS app and iOS and Android nodes need the address of your Gateway. They can find it on the local network, or you can enter it.
 
-1) **Operator remote control**: the macOS menu bar app controlling a gateway running elsewhere.
-2) **Node pairing**: iOS/Android (and future nodes) finding a gateway and pairing securely.
+On regular hosts, the Gateway listens only on `127.0.0.1:18789` by default. In containers, it listens on all interfaces by default and requires auth. To accept connections from other devices on a regular host, set `gateway.bind`, or use Tailscale or SSH.
 
-The design goal is to keep all network discovery/advertising in the **Node Gateway** (`openclaw gateway`) and keep clients (mac app, iOS) as consumers.
+<a id="terms" />
 
-## Terms
+## Why direct and SSH both exist
 
-- **Gateway**: a single long-running gateway process that owns state (sessions, pairing, node registry) and runs channels. Most setups use one per host; isolated multi-gateway setups are possible.
-- **Gateway WS (control plane)**: the WebSocket endpoint on `127.0.0.1:18789` by default; can be bound to LAN/tailnet via `gateway.bind`.
-- **Direct WS transport**: a LAN/tailnet-facing Gateway WS endpoint (no SSH).
-- **SSH transport (fallback)**: remote control by forwarding `127.0.0.1:18789` over SSH.
-- **Legacy TCP bridge (deprecated/removed)**: older node transport (see [Bridge protocol](/gateway/bridge-protocol)); no longer advertised for discovery.
+| Connection     | Use it when                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| Direct         | The devices are on the same network or tailnet. It supports discovery and needs no shell access. |
+| SSH forwarding | There is no direct route. You need only SSH access. See [Remote access](/gateway/remote).        |
 
-Protocol details:
-- [Gateway protocol](/gateway/protocol)
-- [Bridge protocol (legacy)](/gateway/bridge-protocol)
+## Discovery inputs
 
-## Why we keep both “direct” and SSH
+### 1) Bonjour / DNS-SD
 
-- **Direct WS** is the best UX on the same network and within a tailnet:
-  - auto-discovery on LAN via Bonjour
-  - pairing tokens + ACLs owned by the gateway
-  - no shell access required; protocol surface can stay tight and auditable
-- **SSH** remains the universal fallback:
-  - works anywhere you have SSH access (even across unrelated networks)
-  - survives multicast/mDNS issues
-  - requires no new inbound ports besides SSH
+Bonjour finds Gateways on the same local network. To find them across networks, set up a [wide-area DNS-SD domain](/gateway/bonjour).
 
-## Discovery inputs (how clients learn where the gateway is)
-
-### 1) Bonjour / mDNS (LAN only)
-
-Bonjour is best-effort and does not cross networks. It is only used for “same LAN” convenience.
-
-Target direction:
-- The **gateway** advertises its WS endpoint via Bonjour.
-- Clients browse and show a “pick a gateway” list, then store the chosen endpoint.
-
-Troubleshooting and beacon details: [Bonjour](/gateway/bonjour).
+The apps show the Gateways they find. Selecting one does not make it trusted: you still confirm the connection. On macOS, enter and save the address in the connection editor. See [Configure in the app](/platforms/mac/remote#configure-in-the-app).
 
 #### Service beacon details
 
-- Service types:
-  - `_openclaw-gw._tcp` (gateway transport beacon)
+- Service type: `_openclaw-gw._tcp` (Gateway transport beacon).
 - TXT keys (non-secret):
-  - `role=gateway`
-  - `lanHost=<hostname>.local`
-  - `sshPort=22` (or whatever is advertised)
-  - `gatewayPort=18789` (Gateway WS + HTTP)
-  - `gatewayTls=1` (only when TLS is enabled)
-  - `gatewayTlsSha256=<sha256>` (only when TLS is enabled and fingerprint is available)
-  - `canvasPort=18793` (default canvas host port; serves `/__openclaw__/canvas/`)
-  - `cliPath=<path>` (optional; absolute path to a runnable `openclaw` entrypoint or binary)
-  - `tailnetDns=<magicdns>` (optional hint; auto-detected when Tailscale is available)
 
-Disable/override:
-- `OPENCLAW_DISABLE_BONJOUR=1` disables advertising.
-- `gateway.bind` in `~/.openclaw/openclaw.json` controls the Gateway bind mode.
-- `OPENCLAW_SSH_PORT` overrides the SSH port advertised in TXT (defaults to 22).
-- `OPENCLAW_TAILNET_DNS` publishes a `tailnetDns` hint (MagicDNS).
-- `OPENCLAW_CLI_PATH` overrides the advertised CLI path.
+  | Key                         | Notes                                                           |
+  | --------------------------- | --------------------------------------------------------------- |
+  | `role=gateway`              | Always present.                                                 |
+  | `transport=gateway`         | Always present.                                                 |
+  | `displayName=<name>`        | Operator-configured display name.                               |
+  | `lanHost=<hostname>.local`  | Local network only.                                             |
+  | `gatewayPort=18789`         | Gateway WS + HTTP port.                                         |
+  | `gatewayTls=1`              | Only when TLS is enabled.                                       |
+  | `gatewayTlsSha256=<sha256>` | Only when TLS is enabled and a fingerprint is available.        |
+  | `tailnetDns=<magicdns>`     | Set when Tailscale is available.                                |
+  | `sshPort=<port>`            | Only with `discovery.mdns.mode: "full"`. Otherwise assume `22`. |
+  | `cliPath=<path>`            | Path of the CLI. Only with `discovery.mdns.mode: "full"`.       |
+
+<Warning>
+Anyone on the network can send these records. If you build a client, treat the values as hints:
+
+- Connect to the resolved service address, not to `lanHost`, `tailnetDns`, or `gatewayPort`.
+- Never let `gatewayTlsSha256` replace a certificate fingerprint you already saved.
+- Ask the user to confirm the fingerprint before you save it for the first time.
+
+</Warning>
+
+#### Turn discovery on or off
+
+The `bonjour` plugin starts by itself on macOS. On Linux, Windows, and in containers, turn it on with `openclaw plugins enable bonjour`.
+
+| Setting                    | Default     | Effect                                                                                            |
+| -------------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
+| `discovery.mdns.mode`      | `"minimal"` | `"full"` adds `cliPath` and `sshPort`. `"off"` stops local network advertising.                   |
+| `OPENCLAW_DISABLE_BONJOUR` | unset       | `1` turns advertising off. `0` allows it in a container, unless `discovery.mdns.mode` is `"off"`. |
+| `OPENCLAW_SSH_PORT`        | -           | SSH port to advertise, in `"full"` mode.                                                          |
+| `OPENCLAW_TAILNET_DNS`     | -           | MagicDNS name to advertise.                                                                       |
+| `OPENCLAW_CLI_PATH`        | -           | CLI path to advertise, in `"full"` mode.                                                          |
 
 ### 2) Tailnet (cross-network)
 
-For London/Vienna style setups, Bonjour won’t help. The recommended “direct” target is:
-- Tailscale MagicDNS name (preferred) or a stable tailnet IP.
+Bonjour does not work across networks. Connect to the Tailscale MagicDNS name of the Gateway, or to its tailnet IP. Prefer the name, because it follows address changes.
 
-If the gateway can detect it is running under Tailscale, it publishes `tailnetDns` as an optional hint for clients (including wide-area beacons).
+Phones need a secure address (`wss://`) over a tailnet or the internet. The simplest way is [Tailscale Serve](/gateway/tailscale). Plain `ws://` works only on a private local network.
 
 ### 3) Manual / SSH target
 
-When there is no direct route (or direct is disabled), clients can always connect via SSH by forwarding the loopback gateway port.
+Without a direct route, forward the Gateway port over SSH. See [Remote access](/gateway/remote).
 
-See [Remote access](/gateway/remote).
+<a id="transport-selection-client-policy" />
+<a id="pairing-and-auth-direct-transport" />
+<a id="responsibilities-by-component" />
 
-## Transport selection (client policy)
+## Pairing and access
 
-Recommended client behavior:
+Finding a Gateway does not give access to it. Each device must pair, and the Gateway approves or rejects the request. See [Gateway pairing](/gateway/pairing).
 
-1) If a paired direct endpoint is configured and reachable, use it.
-2) Else, if Bonjour finds a gateway on LAN, offer a one-tap “Use this gateway” choice and save it as the direct endpoint.
-3) Else, if a tailnet DNS/IP is configured, try direct.
-4) Else, fall back to SSH.
+The macOS app uses the direct or SSH connection you saved. It does not switch to another one by itself.
 
-## Pairing + auth (direct transport)
+If you build a client, try connections in this order:
 
-The gateway is the source of truth for node/client admission.
+1. The paired direct address.
+2. A Gateway found on `local.` or your wide-area domain. Ask the user before you save it.
+3. The configured tailnet name or IP, over `wss://` for phones.
+4. SSH.
 
-- Pairing requests are created/approved/rejected in the gateway (see [Gateway pairing](/gateway/pairing)).
-- The gateway enforces:
-  - auth (token / keypair)
-  - scopes/ACLs (the gateway is not a raw proxy to every method)
-  - rate limits
+## Related
 
-## Responsibilities by component
-
-- **Gateway**: advertises discovery beacons, owns pairing decisions, and hosts the WS endpoint.
-- **macOS app**: helps you pick a gateway, shows pairing prompts, and uses SSH only as a fallback.
-- **iOS/Android nodes**: browse Bonjour as a convenience and connect to the paired Gateway WS.
+- [Remote access](/gateway/remote)
+- [Tailscale](/gateway/tailscale)
+- [Bonjour discovery](/gateway/bonjour)

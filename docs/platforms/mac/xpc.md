@@ -1,51 +1,64 @@
 ---
-summary: "macOS IPC architecture for OpenClaw app, gateway node transport, and PeekabooBridge"
+summary: "Run node commands through the signed macOS app and fix local execution errors"
 read_when:
-  - Editing IPC contracts or menu bar app IPC
+  - Making a headless Mac node run commands through OpenClaw.app
+  - Seeing TIMEOUT, UNKNOWN, or "Exec policy unavailable" from a Mac node
+title: "macOS IPC"
 ---
-# OpenClaw macOS IPC architecture
 
-**Current model:** a local Unix socket connects the **node host service** to the **macOS app** for exec approvals + `system.run`. A `openclaw-mac` debug CLI exists for discovery/connect checks; agent actions still flow through the Gateway WebSocket and `node.invoke`. UI automation uses PeekabooBridge.
+OpenClaw.app can run `system.run` commands for the Mac node, so they use the app's macOS
+permissions and approval prompts. The node and app talk over a local socket on this Mac;
+nothing is exposed to the network.
 
-## Goals
-- Single GUI app instance that owns all TCC-facing work (notifications, screen recording, mic, speech, AppleScript).
-- A small surface for automation: Gateway + node commands, plus PeekabooBridge for UI automation.
-- Predictable permissions: always the same signed bundle ID, launched by launchd, so TCC grants stick.
+## Run commands through the app
 
-## How it works
-### Gateway + node transport
-- The app runs the Gateway (local mode) and connects to it as a node.
-- Agent actions are performed via `node.invoke` (e.g. `system.run`, `system.notify`, `canvas.*`).
+The app's built-in node does this already. A separately installed
+[headless node host](/nodes/node-host#headless-node-host-cross-platform) runs commands
+itself by default, even when the app is open. To use the app instead, set
+`OPENCLAW_NODE_EXEC_HOST=app` in the node service environment and restart that service. This
+affects every `system.run` request on that node. If the app is unavailable, the command
+fails and does not run locally.
 
-### Node service + app IPC
-- A headless node host service connects to the Gateway WebSocket.
-- `system.run` requests are forwarded to the macOS app over a local Unix socket.
-- The app performs the exec in UI context, prompts if needed, and returns output.
+The app prompts if needed, runs the command in your GUI session, and returns the output. The
+node reports a `permissions` map, so agents can see whether screen, camera, microphone,
+speech, automation, and accessibility access is available.
 
-Diagram (SCI):
-```
-Agent -> Gateway -> Node Service (WS)
-                      |  IPC (UDS + token + HMAC + TTL)
-                      v
-                  Mac App (UI + TCC + system.run)
-```
+## Limits
 
-### PeekabooBridge (UI automation)
-- UI automation uses a separate UNIX socket named `bridge.sock` and the PeekabooBridge JSON protocol.
-- Host preference order (client-side): Peekaboo.app → Claude.app → OpenClaw.app → local execution.
-- Security: bridge hosts require an allowed TeamID; DEBUG-only same-UID escape hatch is guarded by `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1` (Peekaboo convention).
-- See: [PeekabooBridge usage](/platforms/mac/peekaboo) for details.
+| Limit           | Value                                                                                                                      |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Approval prompt | 15 seconds, in addition to the command's `timeoutMs`                                                                       |
+| Default timeout | 20 seconds. `timeoutMs: 0` disables it                                                                                     |
+| Request size    | 1 MiB. Larger requests fail with `INVALID_REQUEST` and reason `too-large`; put large scripts or data in a file on that Mac |
 
-## Operational flows
-- Restart/rebuild: `SIGN_IDENTITY="Apple Development: <Developer Name> (<TEAMID>)" scripts/restart-mac.sh`
-  - Kills existing instances
-  - Swift build + package
-  - Writes/bootstraps/kickstarts the LaunchAgent
-- Single instance: app exits early if another instance with the same bundle ID is running.
+Update the macOS app and the node host together. Older apps accept only 256,000 bytes.
 
-## Hardening notes
-- Prefer requiring a TeamID match for all privileged surfaces.
-- PeekabooBridge: `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1` (DEBUG-only) may allow same-UID callers for local development.
-- All communication remains local-only; no network sockets are exposed.
-- TCC prompts originate only from the GUI app bundle; keep the signed bundle ID stable across rebuilds.
-- IPC hardening: socket mode `0600`, token, peer-UID checks, HMAC challenge/response, short TTL.
+## Troubleshooting
+
+| Error                       | What it means                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TIMEOUT`, `UNKNOWN`        | The command may have run. Check its effects before you retry; OpenClaw does not run it again                                                        |
+| `COMPANION_APP_UNAVAILABLE` | The app did not receive the request. Run `openclaw-mac --profile <name> status --json` with the node's profile name, which starts the app if needed |
+| `Exec policy unavailable`   | The command did not start. Check the local Gateway and the selected database                                                                        |
+
+An app that is older than the CLI may be unable to read its local credentials. Update the app,
+run the matching `openclaw doctor --fix`, and reconnect.
+
+## Related tools
+
+- `openclaw-mac` controls the app's Gateway connections. See
+  [remote control](/platforms/mac/remote#macos-app-setup).
+- The `peekaboo` CLI uses a separate socket. See [Peekaboo bridge](/platforms/mac/peekaboo).
+- The agent's `computer` tool uses neither. See [Computer use](/nodes/computer-use).
+
+## Security
+
+- The exec and control sockets accept only processes of the same macOS user that hold the
+  local token. Requests are signed and expire quickly.
+- Permission prompts come only from OpenClaw.app. Keep its signed bundle ID and path stable;
+  see [macOS permissions](/platforms/mac/permissions#requirements-for-stable-permissions).
+
+## Related
+
+- [macOS app](/platforms/macos)
+- [macOS IPC flow (Exec approvals)](/tools/exec-approvals#macos-ipc-flow)

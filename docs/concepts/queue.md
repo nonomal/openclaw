@@ -1,77 +1,232 @@
 ---
-summary: "Command queue design that serializes inbound auto-reply runs"
+doc-schema-version: 1
+summary: "Queue modes, options, concurrency limits, and per-session overrides for incoming messages"
 read_when:
   - Changing auto-reply execution or concurrency
+  - Explaining /queue modes or message steering behavior
+  - Diagnosing queued or stuck sessions
+title: "Command queue"
 ---
-# Command Queue (2026-01-16)
 
-We serialize inbound auto-reply runs (all channels) through a tiny in-process queue to prevent multiple agent runs from colliding, while still allowing safe parallelism across sessions.
+OpenClaw runs one agent turn at a time per session. Messages that arrive during a
+turn steer it, wait, or replace it, depending on the queue mode. Different sessions
+run in parallel, up to a configurable limit.
 
-## Why
-- Auto-reply runs can be expensive (LLM calls) and can collide when multiple inbound messages arrive close together.
-- Serializing avoids competing for shared resources (session files, logs, CLI stdin) and reduces the chance of upstream rate limits.
+Typing indicators start as soon as a message is queued, on channels that support
+them.
 
-## How it works
-- A lane-aware FIFO queue drains each lane with a configurable concurrency cap (default 1 for unconfigured lanes; main defaults to 4, subagent to 8).
-- `runEmbeddedPiAgent` enqueues by **session key** (lane `session:<key>`) to guarantee only one active run per session.
-- Each session run is then queued into a **global lane** (`main` by default) so overall parallelism is capped by `agents.defaults.maxConcurrent`.
-- When verbose logging is enabled, queued runs emit a short notice if they waited more than ~2s before starting.
-- Typing indicators still fire immediately on enqueue (when supported by the channel) so user experience is unchanged while we wait our turn.
+## Queue modes
 
-## Queue modes (per channel)
-Inbound messages can steer the current run, wait for a followup turn, or do both:
-- `steer`: inject immediately into the current run (cancels pending tool calls after the next tool boundary). If not streaming, falls back to followup.
-- `followup`: enqueue for the next agent turn after the current run ends.
-- `collect`: coalesce all queued messages into a **single** followup turn (default). If messages target different channels/threads, they drain individually to preserve routing.
-- `steer-backlog` (aka `steer+backlog`): steer now **and** preserve the message for a followup turn.
-- `interrupt` (legacy): abort the active run for that session, then run the newest message.
-- `queue` (legacy alias): same as `steer`.
+`/queue` controls what ordinary messages do while a session has an active run:
 
-Steer-backlog means you can get a followup response after the steered run, so
-streaming surfaces can look like duplicates. Prefer `collect`/`steer` if you want
-one response per inbound message.
-Send `/queue collect` as a standalone command (per-session) or set `messages.queue.byChannel.discord: "collect"`.
+- `steer` (default): add the message to the active run at its next step. If the run cannot take it, the message runs next. See [Steering queue](/concepts/queue-steering).
+- `followup`: run each message as its own turn after the current run ends.
+- `collect`: combine compatible queued messages into one turn after the debounce window. Messages must share routing, permissions, and execution settings. Messages from Discord, Telegram, and other channels with durable intake stay separate turns, so `collect` acts like `followup` there.
+- `interrupt`: abort the active run, then run the newest message. A Gateway restart does not resume the aborted run.
 
-Defaults (when unset in config):
-- All surfaces → `collect`
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting entry that can start gets the next turn.
 
-Configure globally or per channel via `messages.queue`:
+A `/followup` message keeps its place in the queue, so a normal message you send later
+can run before it.
+
+Slack DMs default to `followup`, so a second message gets its own turn. Slack's
+[inbound debounce](/concepts/messages#inbound-debouncing) can still combine messages
+before they reach the queue.
+
+In Discord server channels and threads, ordinary messages from different people
+always run as separate turns.
+
+## Configure
+
+<a id="defaults" />
 
 ```json5
 {
   messages: {
     queue: {
-      mode: "collect",
-      debounceMs: 1000,
+      mode: "steer",
+      allowCollaborativeSteering: false,
       cap: 20,
       drop: "summarize",
-      byChannel: { discord: "collect" }
-    }
-  }
+      byChannel: { discord: "collect", x: "followup" },
+      debounceMsByChannel: { discord: 1000, x: 500 },
+    },
+  },
 }
 ```
 
-## Queue options
-Options apply to `followup`, `collect`, and `steer-backlog` (and to `steer` when it falls back to followup):
-- `debounceMs`: wait for quiet before starting a followup turn (prevents “continue, continue”).
-- `cap`: max queued messages per session.
-- `drop`: overflow policy (`old`, `new`, `summarize`).
+| Key under `messages.queue`      | Default                           | Meaning                                                                                                                               |
+| ------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                          | `steer` (`followup` in Slack DMs) | Queue mode for all channels.                                                                                                          |
+| `byChannel.<channel>`           | -                                 | Queue mode for one channel.                                                                                                           |
+| `debounceMsByChannel.<channel>` | `500`                             | Debounce window for one channel, in milliseconds.                                                                                     |
+| `cap`                           | `20`                              | Most queued messages per session that run as their own turns.                                                                         |
+| `drop`                          | `summarize`                       | What happens above `cap`. See [Queue options](#queue-options).                                                                        |
+| `allowCollaborativeSteering`    | `true`                            | Let people steer each other's turns, with the original requester's permissions. See [Steering scope](/concepts/queue-steering#scope). |
+| `collaborativeSteeringFallback` | `"queue"`                         | With collaborative steering off, `"reject"` refuses the message until the sender uses `/followup`.                                    |
 
-Summarize keeps a short bullet list of dropped messages and injects it as a synthetic followup prompt.
-Defaults: `debounceMs: 1000`, `cap: 20`, `drop: summarize`.
+Channel IDs from installed plugins work in both maps. Validation warns about an ID
+that no installed channel uses; install the plugin or correct the key.
+
+## Queue options
+
+- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work.
+- `cap`: most queued messages per session that run as their own turns. Values below `1` are ignored.
+- `drop: "summarize"` (default): above the cap, run the oldest queued messages together as one turn, under the header `[Queued messages while agent was busy]`. Each message keeps its full text and sender.
+- `drop: "old"`: discard the oldest queued messages. The agent never reads their text; its next turn gets a notice such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` A Gateway restart before that turn loses the notice.
+- `drop: "new"`: reject the newest message when the queue is full.
+
+Discarded messages are not replayed. Optional room events that nobody addressed to
+the agent are dropped before user requests. With `summarize`, a pending turn in the
+same room gets short previews of up to 20 of them as background context.
 
 ## Per-session overrides
-- Send `/queue <mode>` as a standalone command to store the mode for the current session.
-- Options can be combined: `/queue collect debounce:2s cap:25 drop:summarize`
-- `/queue default` or `/queue reset` clears the session override.
 
-## Scope and guarantees
-- Applies to auto-reply agent runs across all inbound channels that use the gateway reply pipeline (WhatsApp web, Telegram, Slack, Discord, Signal, iMessage, webchat, etc.).
-- Default lane (`main`) is process-wide for inbound + main heartbeats; set `agents.defaults.maxConcurrent` to allow multiple sessions in parallel.
-- Additional lanes may exist (e.g. `cron`, `subagent`) so background jobs can run in parallel without blocking inbound replies.
-- Per-session lanes guarantee that only one agent run touches a given session at a time.
-- No external dependencies or background worker threads; pure TypeScript + promises.
+- `/queue <steer|followup|collect|interrupt>` as a standalone message sets the mode for this session.
+- Options combine: `/queue collect debounce:0.5s cap:25 drop:summarize`
+- `/queue default` or `/queue reset` clears the override.
+
+### Precedence
+
+Mode: session `/queue` override, then `messages.queue.byChannel.<channel>`, then
+`messages.queue.mode`, then the default.
+
+Debounce: session `/queue` option, then `messages.queue.debounceMsByChannel`, then
+the channel plugin's default, then 500 ms. `cap` and `drop` have no per-channel keys.
+
+## One-message followup
+
+`/followup <message>` runs one message as a new turn without changing the queue
+mode. It waits behind active and queued work, stays out of collect batches, and does
+not answer a pending question. It does not move ahead of waiting background results.
+In an idle session it starts at once.
+
+You get an acknowledgment when the message is queued. If it was refused, for
+example because `drop: "new"` hit the cap, the reply says that it was not queued.
+
+If the turn ahead of a queued message is stuck, the sender is told that the message
+has not run and what to do. Gateway clients show this on the queued message instead
+of in the chat. The Gateway TUI does not show it.
+
+## Answering a pending question
+
+When the agent has asked a question, your next plain-text message answers it before
+any queue handling. OpenClaw checks the answer against the permissions of the run
+that asked. If those permissions changed, or the run ended, you get a refusal.
+
+If OpenClaw cannot confirm that the answer was saved, it tells you and does not send
+it again. Check the conversation before you retry.
+
+## Steer and streaming
+
+With channel streaming set to `partial` or `block`, steering can look like several
+short replies: the preview may finalize early, and a new one starts after the steer
+is accepted. Use `/queue interrupt` to abort the current run on a new message.
+
+<a id="queued-turn-cancellation" />
+
+## Cancel queued messages
+
+- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept.
+- `chat.abort` with a `runId` cancels only that queued message or run.
+- Removing a queued message in the Control UI also hides it and its attachments. It does not come back after a reconnect.
+- You can cancel your own queued message from another device while you still have access to the conversation. Another person's message stays under their control.
+- Once `collect` has combined messages into a turn, cancel the latest message to stop that turn. Canceling an older one has no effect.
+
+A canceled or expired queued message never ends the active turn.
+
+`openclaw chat` and `openclaw tui --local` support the same four modes, but not
+`/steer <message>`.
+
+<a id="scope-and-guarantees" />
+
+## Input durability
+
+Messages sent with `chat.send` to an existing session are saved before the Gateway
+acknowledges them. This covers the Control UI, TUI, CLI, native apps, and RPC
+clients. An accepted turn continues if your client disconnects, but it loses any access
+that is revoked. Channels with durable intake keep their own record of messages until a turn
+takes them.
+
+After a restart or crash:
+
+- An interrupted turn gets one resume message. Queued messages then run in order, if their senders still have access.
+- Messages from people and automation follow-ups do not wait for older command results. Those results arrive one at a time.
+- A message already in the transcript does not run twice, even when it is sent again with the same key.
+- Stopped, reset, deleted, and dropped messages do not come back.
+- A message whose original source cannot be recovered ends with the cause `restart-unrecoverable`. Send it again.
+
+A channel message that repeatedly fails before its turn starts is set aside only
+after both eight failed attempts and 24 hours. Until then, it stays ahead of later
+messages.
+
+If another run still holds the Codex thread, OpenClaw waits up to 10 minutes. If the
+thread stays busy, the reply says that the message was not processed, and you can
+send it again.
+
+See [Restart recovery](/gateway/restart-recovery#automatic-resume).
+
+The chat shows where a message came from when it was not the Web UI, for example
+`Alice · via CLI`. The app name does not prove identity or grant permissions.
+
+<a id="how-it-works" />
+
+<a id="lanes-and-scope" />
+
+## Concurrency limits
+
+| Work                             | Limit                                     | Default                                 |
+| -------------------------------- | ----------------------------------------- | --------------------------------------- |
+| Turns across all sessions        | `agents.defaults.maxConcurrent`           | `max(8, available CPU parallelism * 4)` |
+| Subagents                        | `agents.defaults.subagents.maxConcurrent` | `8` per spawning session                |
+| [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
+
+- `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
+- Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.
+- [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
+- Foreground work can overtake normal work by up to 15 seconds and background work by up to 30 seconds. Running turns are never interrupted for priority.
+
+## Background work
+
+Background completions from plugins share one Gateway-wide limit, also set by
+`agents.defaults.subagents.maxConcurrent`. Set it to `1` to run them one at a time.
+Skill Workshop reviews run one at a time.
+
+The Control UI **System busyness** overlay and `diagnostics.lanes` show plugin
+completions in the `subagent` row and Workshop reviews in the `background` row.
 
 ## Troubleshooting
-- If commands seem stuck, enable verbose logs and look for “queued for …ms” lines to confirm the queue is draining.
-- If you need queue depth, enable verbose logs and watch for queue timing lines.
+
+With verbose logging, a run that waited more than about two seconds logs
+`queued for ...ms`. Those lines confirm that the queue is moving.
+
+| Log or status                        | Meaning                                                                                                                                                  |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lane wait exceeded`                 | A run waited for capacity. `activeAhead` is the count when it queued; `activeNow` is the count just before it started.                                   |
+| `waiting`                            | The message has not started yet.                                                                                                                         |
+| `session.long_running`               | Active work with recent progress, or a slow model call. Usually no action is needed.                                                                     |
+| `session.stalled`                    | Active work with no recent progress. OpenClaw tries to stop it.                                                                                          |
+| `session.stuck`                      | Stale session state with no owner. OpenClaw tries to recover it.                                                                                         |
+| `mailboxBlocker`                     | Why a waiting message was not picked, for example `active`, `stale-claim`, `withdrawal-hold`, or `other-input`. `mailboxWait` is how long it has waited. |
+| `reply watchdog: ... action=blocked` | A stopped turn did not finish cleanup. `cleanup` and `cleanupFailures` say why.                                                                          |
+
+The `session.*` states appear when diagnostics are enabled.
+
+When a stalled turn is stopped before it replied, OpenClaw makes one attempt to
+continue the request from the saved transcript. A next queued message from the same
+sender and route takes over that work. If the attempt also fails, you get the
+"stopped making progress" notice. Send the request again.
+
+If a session stays blocked, continue in another session, or
+[restart the Gateway](/gateway/restart-recovery).
+
+## Related
+
+- [Steering queue](/concepts/queue-steering)
+- [Steer](/tools/steer)
+- [Session controller](/concepts/session-controller)
+- [Session management](/concepts/session)
+- [Agent loop](/concepts/agent-loop)
+- [Retry policy](/concepts/retry)

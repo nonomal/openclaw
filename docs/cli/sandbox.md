@@ -1,23 +1,83 @@
 ---
+summary: "Manage sandbox runtimes and inspect effective sandbox policy"
 title: Sandbox CLI
-summary: "Manage sandbox containers and inspect effective sandbox policy"
-read_when: "You are managing sandbox containers or debugging sandbox/tool-policy behavior."
+read_when: "You are managing sandbox runtimes or debugging sandbox/tool-policy behavior."
 status: active
 ---
 
-# Sandbox CLI
+# `openclaw sandbox`
 
-Manage Docker-based sandbox containers for isolated agent execution.
-
-## Overview
-
-OpenClaw can run agents in isolated Docker containers for security. The `sandbox` commands help you manage these containers, especially after updates or configuration changes.
+List, rebuild, and inspect the sandboxes that agents run in: Docker or Podman containers, SSH targets, or
+OpenShell.
 
 ## Commands
 
-### `openclaw sandbox explain`
+### `openclaw sandbox list`
 
-Inspect the **effective** sandbox mode/scope/workspace access, sandbox tool policy, and elevated gates (with fix-it config key paths).
+```bash
+openclaw sandbox list
+openclaw sandbox list --browser  # browser containers only
+openclaw sandbox list --json
+```
+
+Shows each sandbox with its status, backend, config match, age, idle time, and session or agent. If Docker is not
+available, status is unknown (`running` and `imageMatch` are `null` in JSON).
+
+### `openclaw sandbox recreate`
+
+Remove sandboxes so that they are built again with your current config the next time the agent runs.
+
+```bash
+openclaw sandbox recreate --all
+openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
+openclaw sandbox recreate --session "agent:main:main"
+openclaw sandbox recreate --browser --all      # only browser containers
+```
+
+Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
+
+| Flag              | Effect                                                    |
+| ----------------- | --------------------------------------------------------- |
+| `--all`           | Recreate every sandbox.                                   |
+| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
+| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
+| `--browser`       | Only browser containers.                                  |
+| `--force`         | Skip the confirmation.                                    |
+
+<Warning>
+For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The
+next run copies your local workspace again.
+</Warning>
+
+The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
+restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
+to `--all`.
+
+### `openclaw sandbox recover`
+
+New or changed files larger than 64 MiB stay in the sandbox and are not copied to your workspace. The session
+lists them. Open **Files**, browse to the path, and choose **Download**.
+
+If all changes together exceed 768 MiB, they are not saved until you move some files out. The error includes the
+command to run:
+
+```bash
+openclaw sandbox recover --session agent:main:dashboard:example --path artifacts/archive.tgz
+```
+
+This moves one file to
+`<state-dir>/workspace-recovery/<worktree-id>/<recovery-id>/<original-path>` and prints the path. Then retry the
+session. Repeat for another file if the total is still too large. OpenClaw does not delete recovered files, so
+clean them up yourself.
+
+- Only new regular files qualify. Files that were already in the workspace, Git metadata, symlinks, and hardlinks are refused. Remote-worker workspaces are not supported.
+- If the command is interrupted, check the destination, then run it again with `--recovery-id <uuid>`.
+- `--json` returns the destination, byte count, and recovery ID.
+
+To avoid the limits, write temporary build output to `.openclaw/tmp/` in the checkout root. That directory is
+never copied to your workspace.
+
+### `openclaw sandbox explain`
 
 ```bash
 openclaw sandbox explain
@@ -26,125 +86,65 @@ openclaw sandbox explain --agent work
 openclaw sandbox explain --json
 ```
 
-### `openclaw sandbox list`
+Shows the sandbox mode, scope, workspace access, mounts, tool policy, and elevated-tool settings that apply, with
+the config keys to change. **Refused bind mounts** (`sandbox.refusedBinds` in JSON) lists binds that OpenClaw will
+not create.
 
-List all sandbox containers with their status and configuration.
+`--session` also accepts short names such as `main` and channel names such as `telegram:slash:123`.
 
-```bash
-openclaw sandbox list
-openclaw sandbox list --browser  # List only browser containers
-openclaw sandbox list --json     # JSON output
-```
+## Why recreate is needed
 
-**Output includes:**
-- Container name and status (running/stopped)
-- Docker image and whether it matches config
-- Age (time since creation)
-- Idle time (time since last use)
-- Associated session/agent
+A config change does not affect existing sandboxes. An agent that you use often can keep an old one
+indefinitely.
 
-### `openclaw sandbox recreate`
+<a id="common-triggers" />
 
-Remove sandbox containers to force recreation with updated images/config.
+Run `openclaw sandbox recreate --all` after you change:
 
-```bash
-openclaw sandbox recreate --all                # Recreate all containers
-openclaw sandbox recreate --session main       # Specific session
-openclaw sandbox recreate --agent mybot        # Specific agent
-openclaw sandbox recreate --browser            # Only browser containers
-openclaw sandbox recreate --all --force        # Skip confirmation
-```
+- the image: `agents.defaults.sandbox.docker.image`
+- any other key under `agents.defaults.sandbox.*`, including `ssh.*` and `setupCommand`
+- OpenShell settings: `plugins.entries.openshell.config.{from,mode,policy}`
 
-**Options:**
-- `--all`: Recreate all sandbox containers
-- `--session <key>`: Recreate container for specific session
-- `--agent <id>`: Recreate containers for specific agent
-- `--browser`: Only recreate browser containers
-- `--force`: Skip confirmation prompt
+Do not remove containers by hand.
 
-**Important:** Containers are automatically recreated when the agent is next used.
+## Registry migration
 
-## Use Cases
-
-### After updating Docker images
-
-```bash
-# Pull new image
-docker pull openclaw-sandbox:latest
-docker tag openclaw-sandbox:latest openclaw-sandbox:bookworm-slim
-
-# Update config to use new image
-# Edit config: agents.defaults.sandbox.docker.image (or agents.list[].sandbox.docker.image)
-
-# Recreate containers
-openclaw sandbox recreate --all
-```
-
-### After changing sandbox configuration
-
-```bash
-# Edit config: agents.defaults.sandbox.* (or agents.list[].sandbox.*)
-
-# Recreate to apply new config
-openclaw sandbox recreate --all
-```
-
-### After changing setupCommand
-
-```bash
-openclaw sandbox recreate --all
-# or just one agent:
-openclaw sandbox recreate --agent family
-```
-
-
-### For a specific agent only
-
-```bash
-# Update only one agent's containers
-openclaw sandbox recreate --agent alfred
-```
-
-## Why is this needed?
-
-**Problem:** When you update sandbox Docker images or configuration:
-- Existing containers continue running with old settings
-- Containers are only pruned after 24h of inactivity
-- Regularly-used agents keep old containers running indefinitely
-
-**Solution:** Use `openclaw sandbox recreate` to force removal of old containers. They'll be recreated automatically with current settings when next needed.
-
-Tip: prefer `openclaw sandbox recreate` over manual `docker rm`. It uses the
-Gateway’s container naming and avoids mismatches when scope/session keys change.
+Older versions stored sandbox records in `~/.openclaw/sandbox/`. Run `openclaw doctor --fix` to migrate them.
 
 ## Configuration
 
-Sandbox settings live in `~/.openclaw/openclaw.json` under `agents.defaults.sandbox` (per-agent overrides go in `agents.list[].sandbox`):
+[`openclaw agent exec`](/cli/agent#agent-exec) runs commands on the host without a sandbox unless your config turns sandboxing on.
+
+Sandbox settings are in `~/.openclaw/openclaw.json` under `agents.defaults.sandbox`. Set them for one agent in
+`agents.entries.*.sandbox`:
 
 ```jsonc
 {
   "agents": {
     "defaults": {
       "sandbox": {
-        "mode": "all",                    // off, non-main, all
-        "scope": "agent",                 // session, agent, shared
+        "mode": "all", // off, non-main, all
+        "backend": "docker", // docker, podman, ssh; openshell is plugin-provided
+        "scope": "agent", // session, agent, shared
         "docker": {
-          "image": "openclaw-sandbox:bookworm-slim",
-          "containerPrefix": "openclaw-sbx-"
+          "image": "openclaw-sandbox:trixie-slim",
+          "containerPrefix": "openclaw-sbx-",
           // ... more Docker options
         },
         "prune": {
-          "idleHours": 24,               // Auto-prune after 24h idle
-          "maxAgeDays": 7                // Auto-prune after 7 days
-        }
-      }
-    }
-  }
+          "idleHours": 24, // remove after 24 idle hours
+          "maxAgeDays": 7, // remove after 7 days
+        },
+      },
+    },
+  },
 }
 ```
 
-## See Also
+## Related
 
-- [Sandbox Documentation](/gateway/sandboxing)
-- [Agent Configuration](/concepts/agent-workspace)
-- [Doctor Command](/gateway/doctor) - Check sandbox setup
+- [CLI reference](/cli)
+- [Sandboxing](/gateway/sandboxing)
+- [Agent workspace](/concepts/agent-workspace)
+- [Doctor](/gateway/doctor): checks sandbox setup.
+- [OpenShell](/gateway/openshell) — a managed sandbox backend driven through the `openshell` CLI

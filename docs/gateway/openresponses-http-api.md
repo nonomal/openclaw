@@ -3,110 +3,65 @@ summary: "Expose an OpenResponses-compatible /v1/responses HTTP endpoint from th
 read_when:
   - Integrating clients that speak the OpenResponses API
   - You want item-based inputs, client tool calls, or SSE events
+title: "OpenResponses API"
 ---
-# OpenResponses API (HTTP)
 
-OpenClaw’s Gateway can serve an OpenResponses-compatible `POST /v1/responses` endpoint.
+The Gateway can serve an OpenResponses-compatible `POST /v1/responses` endpoint. It is **disabled by default** and shares the Gateway port: `http://<gateway-host>:<port>/v1/responses`.
 
-This endpoint is **disabled by default**. Enable it in config first.
+Requests run as normal agent runs, with the same routing, permissions and config as `openclaw agent`.
 
-- `POST /v1/responses`
-- Same port as the Gateway (WS + HTTP multiplex): `http://<gateway-host>:<port>/v1/responses`
+Set `gateway.http.endpoints.responses.enabled: true` to turn it on. This also serves `GET /v1/models`, `GET /v1/models/{id}` and `POST /v1/embeddings`. `POST /v1/chat/completions` is enabled separately. See [OpenAI Chat Completions](/gateway/openai-http-api).
 
-Under the hood, requests are executed as a normal Gateway agent run (same codepath as
-`openclaw agent`), so routing/permissions/config match your Gateway.
+## Authentication, security, and routing
 
-## Authentication
+Treat the endpoint as full operator access to the Gateway. Token and password callers act as the Gateway owner.
 
-Uses the Gateway auth configuration. Send a bearer token:
-
-- `Authorization: Bearer <token>`
-
-Notes:
-- When `gateway.auth.mode="token"`, use `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`).
-- When `gateway.auth.mode="password"`, use `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
-
-## Choosing an agent
-
-No custom headers required: encode the agent id in the OpenResponses `model` field:
-
-- `model: "openclaw:<agentId>"` (example: `"openclaw:main"`, `"openclaw:beta"`)
-- `model: "agent:<agentId>"` (alias)
-
-Or target a specific OpenClaw agent by header:
-
-- `x-openclaw-agent-id: <agentId>` (default: `main`)
-
-Advanced:
-- `x-openclaw-session-key: <sessionKey>` to fully control session routing.
-
-## Enabling the endpoint
-
-Set `gateway.http.endpoints.responses.enabled` to `true`:
-
-```json5
-{
-  gateway: {
-    http: {
-      endpoints: {
-        responses: { enabled: true }
-      }
-    }
-  }
-}
-```
-
-## Disabling the endpoint
-
-Set `gateway.http.endpoints.responses.enabled` to `false`:
-
-```json5
-{
-  gateway: {
-    http: {
-      endpoints: {
-        responses: { enabled: false }
-      }
-    }
-  }
-}
-```
+Authentication, scopes, agent selection and the `x-openclaw-*` headers work as they do for [OpenAI Chat Completions](/gateway/openai-http-api#authentication). See its [security boundary](/gateway/openai-http-api#security-boundary-important) and [agent targets and headers](/gateway/openai-http-api#agent-first-model-contract).
 
 ## Session behavior
 
-By default the endpoint is **stateless per request** (a new session key is generated each call).
+By default each request starts a new session. There are three ways to continue one:
 
-If the request includes an OpenResponses `user` string, the Gateway derives a stable session key
-from it, so repeated calls can share an agent session.
+- Send the same `user` string on each call.
+- Send `previous_response_id` with only the new input items. The request must come from the same caller, for the same agent and the same `x-openclaw-session-key`.
+- Send `x-openclaw-session-key` to choose the session yourself.
 
-## Request shape (supported)
+`previous_response_id` works for up to 30 days, for the newest 5,000 responses on the Gateway. An unknown, expired or out-of-scope ID returns HTTP `400` with `invalid_request_error`. To recover, resend the full input history without `previous_response_id`.
 
-The request follows the OpenResponses API with item-based input. Current support:
+If the session is archived, the request fails with HTTP `409` and `invalid_request_error`. Restore the session in the Control UI, then retry.
 
-- `input`: string or array of item objects.
-- `instructions`: merged into the system prompt.
-- `tools`: client tool definitions (function tools).
-- `tool_choice`: filter or require client tools.
-- `stream`: enables SSE streaming.
-- `max_output_tokens`: best-effort output limit (provider dependent).
-- `user`: stable session routing.
+Right after a Gateway start, a request can fail with HTTP `503`, `Retry-After: 1` and code `agent_database_starting`. Retry after the delay. Streaming requests report these errors in the stream.
 
-Accepted but **currently ignored**:
+### Explicit incognito session continuation
 
-- `max_tool_calls`
-- `reasoning`
-- `metadata`
-- `store`
-- `previous_response_id`
-- `truncation`
+Response IDs from incognito sessions do not work as `previous_response_id`. Continue the session with the same `x-openclaw-session-key` while it is alive.
+
+This requires `operator.admin`. Other callers get HTTP `403`. See [incognito sessions in Chat Completions](/gateway/openai-http-api#explicit-incognito-session-continuation).
+
+## Request shape
+
+| Field                                                            | Support                                                                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `input`                                                          | String or array of item objects.                                                                                               |
+| `instructions`                                                   | Merged into the system prompt.                                                                                                 |
+| `tools`                                                          | Client tool definitions (function tools).                                                                                      |
+| `tool_choice`                                                    | `"auto"`, `"none"`, `"required"`, or `{ "type": "function", "name": "..." }` to filter or require client tools.                |
+| `stream`                                                         | Enables SSE streaming.                                                                                                         |
+| `max_output_tokens`                                              | Best-effort output limit (provider dependent).                                                                                 |
+| `temperature`                                                    | Best-effort sampling temperature. Ignored by the ChatGPT-based Codex Responses backend, which uses fixed server-side sampling. |
+| `top_p`                                                          | Best-effort nucleus sampling. Same Codex Responses caveat as `temperature`.                                                    |
+| `user`                                                           | Stable session routing.                                                                                                        |
+| `previous_response_id`                                           | Session continuity (see above).                                                                                                |
+| `max_tool_calls`, `reasoning`, `metadata`, `store`, `truncation` | Accepted but currently ignored.                                                                                                |
 
 ## Items (input)
 
 ### `message`
+
 Roles: `system`, `developer`, `user`, `assistant`.
 
 - `system` and `developer` are appended to the system prompt.
-- The most recent `user` or `function_call_output` item becomes the “current message.”
+- The most recent `user` or `function_call_output` item becomes the "current message."
 - Earlier user/assistant messages are included as history for context.
 
 ### `function_call_output` (turn-based tools)
@@ -127,10 +82,13 @@ Accepted for schema compatibility but ignored when building the prompt.
 
 ## Tools (client-side function tools)
 
-Provide tools with `tools: [{ type: "function", function: { name, description?, parameters? } }]`.
+Provide tools with `tools: [{ type: "function", name, description?, parameters? }]`.
 
-If the agent decides to call a tool, the response returns a `function_call` output item.
-You then send a follow-up request with `function_call_output` to continue the turn.
+If the agent calls a tool, the response contains a `function_call` output item. Send a follow-up request with `function_call_output` to continue the turn. If the tool produced no text, send `output: ""` with its `call_id`.
+
+If you manage history yourself, append `response.output` to `input`, then add the new items. Keep the returned assistant metadata and function-call IDs, names and arguments unchanged.
+
+With `tool_choice: "required"` or a pinned function, the request fails if the agent does not call a matching tool: `502` with an `api_error`, or a `response.failed` event when streaming.
 
 ## Images (`input_image`)
 
@@ -143,8 +101,7 @@ Supports base64 or URL sources:
 }
 ```
 
-Allowed MIME types (current): `image/jpeg`, `image/png`, `image/gif`, `image/webp`.
-Max size (current): 10MB.
+Accepts JPEG, PNG, GIF, WebP, HEIC and HEIF up to 10MB by default. HEIC and HEIF are converted to JPEG before they reach the provider.
 
 ## Files (`input_file`)
 
@@ -162,28 +119,16 @@ Supports base64 or URL sources:
 }
 ```
 
-Allowed MIME types (current): `text/plain`, `text/markdown`, `text/html`, `text/csv`,
-`application/json`, `application/pdf`.
+Accepts plain text, Markdown, HTML, CSV, JSON and PDF up to 5MB by default.
 
-Max size (current): 5MB.
+- File content goes into the **system prompt**, not the user message, and is not saved in session history.
+- Text downloaded from a URL is marked as untrusted external content. Text sent in the request is not marked.
+- PDFs are read as text first. If a PDF has little text, its first pages are sent as images. This uses the bundled `document-extract` plugin.
+- A file that exceeds the page, text or image limits is cut, and the model sees a `[Partial document: ...]` marker.
 
-Current behavior:
-- File content is decoded and added to the **system prompt**, not the user message,
-  so it stays ephemeral (not persisted in session history).
-- PDFs are parsed for text. If little text is found, the first pages are rasterized
-  into images and passed to the model.
+## File + image limits
 
-PDF parsing uses the Node-friendly `pdfjs-dist` legacy build (no worker). The modern
-PDF.js build expects browser workers/DOM globals, so it is not used in the Gateway.
-
-URL fetch defaults:
-- `files.allowUrl`: `true`
-- `images.allowUrl`: `true`
-- Requests are guarded (DNS resolution, private IP blocking, redirect caps, timeouts).
-
-## File + image limits (config)
-
-Defaults can be tuned under `gateway.http.endpoints.responses`:
+The request body limit is 20 MB, with 60 seconds to upload it. Slower uploads return HTTP `408`. Configure file and image sources under `gateway.http.endpoints.responses`:
 
 ```json5
 {
@@ -192,70 +137,91 @@ Defaults can be tuned under `gateway.http.endpoints.responses`:
       endpoints: {
         responses: {
           enabled: true,
-          maxBodyBytes: 20000000,
+          maxUrlParts: 8,
           files: {
             allowUrl: true,
-            allowedMimes: ["text/plain", "text/markdown", "text/html", "text/csv", "application/json", "application/pdf"],
+            urlAllowlist: ["cdn.example.com", "*.assets.example.com"],
+            allowedMimes: [
+              "text/plain",
+              "text/markdown",
+              "text/html",
+              "text/csv",
+              "application/json",
+              "application/pdf",
+            ],
             maxBytes: 5242880,
-            maxChars: 200000,
+            maxChars: 60000,
             maxRedirects: 3,
             timeoutMs: 10000,
             pdf: {
               maxPages: 4,
               maxPixels: 4000000,
-              minTextChars: 200
-            }
+              minTextChars: 200,
+            },
           },
           images: {
             allowUrl: true,
-            allowedMimes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+            urlAllowlist: ["images.example.com"],
+            allowedMimes: [
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "image/heic",
+              "image/heif",
+            ],
             maxBytes: 10485760,
             maxRedirects: 3,
-            timeoutMs: 10000
-          }
-        }
-      }
-    }
-  }
+            timeoutMs: 10000,
+          },
+        },
+      },
+    },
+  },
 }
 ```
 
-Defaults when omitted:
-- `maxBodyBytes`: 20MB
-- `files.maxBytes`: 5MB
-- `files.maxChars`: 200k
-- `files.maxRedirects`: 3
-- `files.timeoutMs`: 10s
-- `files.pdf.maxPages`: 4
-- `files.pdf.maxPixels`: 4,000,000
-- `files.pdf.minTextChars`: 200
-- `images.maxBytes`: 10MB
-- `images.maxRedirects`: 3
-- `images.timeoutMs`: 10s
+| Key                                         | Default         | Description                                                                                         |
+| ------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `maxUrlParts`                               | 8               | URL-based file and image parts per request                                                          |
+| `files.allowUrl`, `images.allowUrl`         | `true`          | Accept URL sources. Set to `false` to disable URL fetches.                                          |
+| `files.urlAllowlist`, `images.urlAllowlist` | unset           | Allowed hosts: exact, or `*.` for subdomains (not the apex). Unset or empty allows any public host. |
+| `files.allowedMimes`, `images.allowedMimes` | the types above | Accepted types                                                                                      |
+| `files.maxBytes`                            | 5MB             | Size limit per file                                                                                 |
+| `files.maxChars`                            | 60k             | Text limit per file                                                                                 |
+| `files.maxRedirects`                        | 3               | Redirect limit per URL                                                                              |
+| `files.timeoutMs`                           | 10s             | Download timeout                                                                                    |
+| `files.pdf.maxPages`                        | 4               | Pages read from a PDF                                                                               |
+| `files.pdf.maxPixels`                       | 4,000,000       | Pixel limit for rendered pages                                                                      |
+| `files.pdf.minTextChars`                    | 200             | Below this much text, pages are sent as images                                                      |
+| `images.maxBytes`                           | 10MB            | Size limit per image                                                                                |
+| `images.maxRedirects`                       | 3               | Redirect limit per URL                                                                              |
+| `images.timeoutMs`                          | 10s             | Download timeout                                                                                    |
+
+Allowlists are also checked on redirects. Allowlisting a hostname does not permit private or internal IP addresses. For internet-exposed gateways, also apply network egress controls. See [Security](/gateway/security).
 
 ## Streaming (SSE)
 
-Set `stream: true` to receive Server-Sent Events (SSE):
+Set `stream: true` to receive Server-Sent Events:
 
 - `Content-Type: text/event-stream`
 - Each event line is `event: <type>` and `data: <json>`
 - Stream ends with `data: [DONE]`
+- While the agent is silent, the Gateway sends an SSE comment line (`: keepalive`) every 15 seconds so idle-timeout proxies and clients keep the connection open; clients should ignore comment lines
 
-Event types currently emitted:
-- `response.created`
-- `response.in_progress`
-- `response.output_item.added`
-- `response.content_part.added`
-- `response.output_text.delta`
-- `response.output_text.done`
-- `response.content_part.done`
-- `response.output_item.done`
-- `response.completed`
-- `response.failed` (on error)
+Event types: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`, `response.incomplete` (output token limit reached), `response.failed` (error).
+
+A failed run, including a timeout, emits `response.failed` followed by `[DONE]`. The client may already have received partial content. Timeouts follow the [agent loop](/concepts/agent-loop#timeouts).
+
+A reply cut off by the output token limit has `status: "incomplete"` and `incomplete_details: { "reason": "max_output_tokens" }`.
+
+If the limit is reached after tool work and before an answer, the response is `status: "failed"` with code `incomplete_turn` (HTTP `500` when not streaming). It may include a summary of the work so far. The task did not finish.
+
+Disconnecting the HTTP client cancels the agent run, streaming or not. If the Gateway cancels the run, the response fails with the message `agent run was cancelled` (HTTP `500` when not streaming).
 
 ## Usage
 
-`usage` is populated when the underlying provider reports token counts.
+`usage` holds the token counts the provider reported. It is omitted when final counts are not available.
 
 ## Errors
 
@@ -265,14 +231,12 @@ Errors use a JSON object like:
 { "error": { "message": "...", "type": "invalid_request_error" } }
 ```
 
-Common cases:
-- `401` missing/invalid auth
-- `400` invalid request body
-- `405` wrong method
+Common cases: `400` invalid request body, `401` missing/invalid auth, `403` missing operator scope, `405` wrong method, `429` too many failed auth attempts (with `Retry-After`).
 
 ## Examples
 
 Non-streaming:
+
 ```bash
 curl -sS http://127.0.0.1:18789/v1/responses \
   -H 'Authorization: Bearer YOUR_TOKEN' \
@@ -285,6 +249,7 @@ curl -sS http://127.0.0.1:18789/v1/responses \
 ```
 
 Streaming:
+
 ```bash
 curl -N http://127.0.0.1:18789/v1/responses \
   -H 'Authorization: Bearer YOUR_TOKEN' \
@@ -296,3 +261,9 @@ curl -N http://127.0.0.1:18789/v1/responses \
     "input": "hi"
   }'
 ```
+
+## Related
+
+- [OpenAI chat completions](/gateway/openai-http-api)
+- [Operator scopes](/gateway/operator-scopes)
+- [OpenAI](/providers/openai)

@@ -3,262 +3,135 @@ summary: "Use Venice AI privacy-focused models in OpenClaw"
 read_when:
   - You want privacy-focused inference in OpenClaw
   - You want Venice AI setup guidance
+title: "Venice AI"
 ---
-# Venice AI (Venice highlight)
 
-**Venice** is our highlight Venice setup for privacy-first inference with optional anonymized access to proprietary models.
+[Venice AI](https://venice.ai) provides privacy-focused inference: open models
+run with no logging, plus anonymized proxy access to Claude, GPT, Gemini, and
+Grok. Follow [OpenAI-compatible providers](/providers/openai-compatible) for
+install, auth, and config; Venice-specific values are below.
 
-Venice AI provides privacy-focused AI inference with support for uncensored models and access to major proprietary models through their anonymized proxy. All inference is private by default—no training on your data, no logging.
+| Property        | Value                                                |
+| --------------- | ---------------------------------------------------- |
+| Provider id     | `venice`                                             |
+| Package         | `@openclaw/venice-provider`                          |
+| Auth env var    | `VENICE_API_KEY` (format `VENICE_INFERENCE_KEY_...`) |
+| Onboarding flag | `--auth-choice venice-api-key`                       |
+| Direct CLI flag | `--venice-api-key <key>`                             |
+| API             | OpenAI-compatible (`openai-completions`)             |
+| Base URL        | `https://api.venice.ai/api/v1`                       |
+| Default model   | `venice/zai-org-glm-4.7`                             |
 
-## Why Venice in OpenClaw
+Create a key at [venice.ai](https://venice.ai) under **Settings > API Keys >
+Create new key**. Interactive onboarding reuses an existing `VENICE_API_KEY`,
+lists available Venice models, and sets your default model. You can also run
+`openclaw configure` and pick **Model/auth provider > Venice AI**.
 
-- **Private inference** for open-source models (no logging).
-- **Uncensored models** when you need them.
-- **Anonymized access** to proprietary models (Opus/GPT/Gemini) when quality matters.
-- OpenAI-compatible `/v1` endpoints.
+## Privacy modes
 
-## Privacy Modes
+| Mode           | Behavior                                                         | Models                                                          |
+| -------------- | ---------------------------------------------------------------- | --------------------------------------------------------------- |
+| **Private**    | Prompts/responses are never stored or logged. Ephemeral.         | GLM, Gemma, Grok, Qwen, DeepSeek, Kimi, Venice Uncensored, etc. |
+| **Anonymized** | Proxied through Venice with metadata stripped before forwarding. | Claude, GPT, and selected Qwen models                           |
 
-Venice offers two privacy levels — understanding this is key to choosing your model:
+<Warning>
+Anonymized models are not fully private. Venice strips metadata before
+forwarding, but the underlying provider (OpenAI, Anthropic, Google, xAI) still
+processes the request. Use Private models when full privacy is required.
+</Warning>
 
-| Mode | Description | Models |
-|------|-------------|--------|
-| **Private** | Fully private. Prompts/responses are **never stored or logged**. Ephemeral. | Llama, Qwen, DeepSeek, Venice Uncensored, etc. |
-| **Anonymized** | Proxied through Venice with metadata stripped. The underlying provider (OpenAI, Anthropic) sees anonymized requests. | Claude, GPT, Gemini, Grok, Kimi, MiniMax |
+## Model selection
 
-## Features
+| Use case               | Model                                  |
+| ---------------------- | -------------------------------------- |
+| General chat (default) | `zai-org-glm-4.7`                      |
+| Best overall quality   | `claude-opus-5` (anonymized)           |
+| Privacy + coding       | `qwen3-coder-480b-a35b-instruct-turbo` |
+| Fast + cheap           | `google-gemma-4-31b-it`                |
+| Complex private tasks  | `deepseek-v3.2`                        |
+| Uncensored             | `venice-uncensored-1-2`                |
 
-- **Privacy-focused**: Choose between "private" (fully private) and "anonymized" (proxied) modes
-- **Uncensored models**: Access to models without content restrictions
-- **Major model access**: Use Claude, GPT-5.2, Gemini, Grok via Venice's anonymized proxy
-- **OpenAI-compatible API**: Standard `/v1` endpoints for easy integration
-- **Streaming**: ✅ Supported on all models
-- **Function calling**: ✅ Supported on select models (check model capabilities)
-- **Vision**: ✅ Supported on models with vision capability
-- **No hard rate limits**: Fair-use throttling may apply for extreme usage
+Private models:
 
-## Setup
+| Model ID                               | Name                        | Context | Notes                       |
+| -------------------------------------- | --------------------------- | ------- | --------------------------- |
+| `zai-org-glm-5-2`                      | GLM 5.2                     | 1M      | Recommended, coding         |
+| `zai-org-glm-4.7`                      | GLM 4.7                     | 198k    | Private reasoning           |
+| `venice-uncensored-1-2`                | Venice Uncensored 1.2       | 128k    | Most uncensored, vision     |
+| `google-gemma-4-31b-it`                | Google Gemma 4 31B Instruct | 256k    | Recommended, vision         |
+| `kimi-k2-6`                            | Kimi K2.6                   | 256k    | Recommended, coding, vision |
+| `deepseek-v3.2`                        | DeepSeek V3.2               | 160k    | Recommended, reasoning      |
+| `qwen3-235b-a22b-thinking-2507`        | Qwen3 235B Thinking         | 128k    | Default reasoning           |
+| `qwen3-coder-480b-a35b-instruct-turbo` | Qwen3 Coder 480B Turbo      | 256k    | Default coding              |
+| `qwen3-vl-235b-a22b`                   | Qwen3 VL 235B               | 128k    | Default vision              |
+| `grok-4-5`                             | Grok 4.5                    | 500k    | Recommended, coding, vision |
 
-### 1. Get API Key
+Anonymized models:
 
-1. Sign up at [venice.ai](https://venice.ai)
-2. Go to **Settings → API Keys → Create new key**
-3. Copy your API key (format: `vapi_xxxxxxxxxxxx`)
+| Model ID            | Name                           | Context | Notes                       |
+| ------------------- | ------------------------------ | ------- | --------------------------- |
+| `qwen-3-7-max`      | Qwen 3.7 Max (via Venice)      | 1M      | Recommended, coding, vision |
+| `qwen-3-7-plus`     | Qwen 3.7 Plus (via Venice)     | 1M      | Recommended, coding, vision |
+| `claude-fable-5`    | Claude Fable 5 (via Venice)    | 1M      | Recommended, coding, vision |
+| `claude-opus-5`     | Claude Opus 5 (via Venice)     | 1M      | Recommended, coding, vision |
+| `claude-sonnet-4-6` | Claude Sonnet 4.6 (via Venice) | 1M      | Recommended, coding, vision |
+| `openai-gpt-56-sol` | GPT-5.6 Sol (via Venice)       | 1M      | Recommended, vision         |
 
-### 2. Configure OpenClaw
+OpenClaw refreshes this list from Venice, and falls back to the tables above when
+Venice is unreachable. Run `openclaw models list --all --provider venice` to see
+current models.
 
-**Option A: Environment Variable**
+These deprecated models still work but are hidden from pickers:
+`zai-org-glm-4.6` (use `zai-org-glm-4.7`), `google-gemma-3-27b-it` (use
+`google-gemma-4-31b-it`), and `kimi-k2-5` (use `kimi-k2-6`).
 
-```bash
-export VENICE_API_KEY="vapi_xxxxxxxxxxxx"
-```
+## Capabilities
 
-**Option B: Interactive Setup (Recommended)**
+| Feature          | Support                                                 |
+| ---------------- | ------------------------------------------------------- |
+| Streaming        | All models                                              |
+| Function calling | All models in the tables above; varies for other models |
+| Vision/Images    | Models marked "vision" above                            |
+| JSON mode        | Via `response_format`                                   |
 
-```bash
-openclaw onboard --auth-choice venice-api-key
-```
-
-This will:
-1. Prompt for your API key (or use existing `VENICE_API_KEY`)
-2. Show all available Venice models
-3. Let you pick your default model
-4. Configure the provider automatically
-
-**Option C: Non-interactive**
-
-```bash
-openclaw onboard --non-interactive \
-  --auth-choice venice-api-key \
-  --venice-api-key "vapi_xxxxxxxxxxxx"
-```
-
-### 3. Verify Setup
-
-```bash
-openclaw chat --model venice/llama-3.3-70b "Hello, are you working?"
-```
-
-## Model Selection
-
-After setup, OpenClaw shows all available Venice models. Pick based on your needs:
-
-- **Default (our pick)**: `venice/llama-3.3-70b` for private, balanced performance.
-- **Best overall quality**: `venice/claude-opus-45` for hard jobs (Opus remains the strongest).
-- **Privacy**: Choose "private" models for fully private inference.
-- **Capability**: Choose "anonymized" models to access Claude, GPT, Gemini via Venice's proxy.
-
-Change your default model anytime:
-
-```bash
-openclaw models set venice/claude-opus-45
-openclaw models set venice/llama-3.3-70b
-```
-
-List all available models:
-
-```bash
-openclaw models list | grep venice
-```
-
-## Configure via `openclaw configure`
-
-1. Run `openclaw configure`
-2. Select **Model/auth**
-3. Choose **Venice AI**
-
-## Which Model Should I Use?
-
-| Use Case | Recommended Model | Why |
-|----------|-------------------|-----|
-| **General chat** | `llama-3.3-70b` | Good all-around, fully private |
-| **Best overall quality** | `claude-opus-45` | Opus remains the strongest for hard tasks |
-| **Privacy + Claude quality** | `claude-opus-45` | Best reasoning via anonymized proxy |
-| **Coding** | `qwen3-coder-480b-a35b-instruct` | Code-optimized, 262k context |
-| **Vision tasks** | `qwen3-vl-235b-a22b` | Best private vision model |
-| **Uncensored** | `venice-uncensored` | No content restrictions |
-| **Fast + cheap** | `qwen3-4b` | Lightweight, still capable |
-| **Complex reasoning** | `deepseek-v3.2` | Strong reasoning, private |
-
-## Available Models (25 Total)
-
-### Private Models (15) — Fully Private, No Logging
-
-| Model ID | Name | Context (tokens) | Features |
-|----------|------|------------------|----------|
-| `llama-3.3-70b` | Llama 3.3 70B | 131k | General |
-| `llama-3.2-3b` | Llama 3.2 3B | 131k | Fast, lightweight |
-| `hermes-3-llama-3.1-405b` | Hermes 3 Llama 3.1 405B | 131k | Complex tasks |
-| `qwen3-235b-a22b-thinking-2507` | Qwen3 235B Thinking | 131k | Reasoning |
-| `qwen3-235b-a22b-instruct-2507` | Qwen3 235B Instruct | 131k | General |
-| `qwen3-coder-480b-a35b-instruct` | Qwen3 Coder 480B | 262k | Code |
-| `qwen3-next-80b` | Qwen3 Next 80B | 262k | General |
-| `qwen3-vl-235b-a22b` | Qwen3 VL 235B | 262k | Vision |
-| `qwen3-4b` | Venice Small (Qwen3 4B) | 32k | Fast, reasoning |
-| `deepseek-v3.2` | DeepSeek V3.2 | 163k | Reasoning |
-| `venice-uncensored` | Venice Uncensored | 32k | Uncensored |
-| `mistral-31-24b` | Venice Medium (Mistral) | 131k | Vision |
-| `google-gemma-3-27b-it` | Gemma 3 27B Instruct | 202k | Vision |
-| `openai-gpt-oss-120b` | OpenAI GPT OSS 120B | 131k | General |
-| `zai-org-glm-4.7` | GLM 4.7 | 202k | Reasoning, multilingual |
-
-### Anonymized Models (10) — Via Venice Proxy
-
-| Model ID | Original | Context (tokens) | Features |
-|----------|----------|------------------|----------|
-| `claude-opus-45` | Claude Opus 4.5 | 202k | Reasoning, vision |
-| `claude-sonnet-45` | Claude Sonnet 4.5 | 202k | Reasoning, vision |
-| `openai-gpt-52` | GPT-5.2 | 262k | Reasoning |
-| `openai-gpt-52-codex` | GPT-5.2 Codex | 262k | Reasoning, vision |
-| `gemini-3-pro-preview` | Gemini 3 Pro | 202k | Reasoning, vision |
-| `gemini-3-flash-preview` | Gemini 3 Flash | 262k | Reasoning, vision |
-| `grok-41-fast` | Grok 4.1 Fast | 262k | Reasoning, vision |
-| `grok-code-fast-1` | Grok Code Fast 1 | 262k | Reasoning, code |
-| `kimi-k2-thinking` | Kimi K2 Thinking | 262k | Reasoning |
-| `minimax-m21` | MiniMax M2.1 | 202k | Reasoning |
-
-## Model Discovery
-
-OpenClaw automatically discovers models from the Venice API when `VENICE_API_KEY` is set. If the API is unreachable, it falls back to a static catalog.
-
-The `/models` endpoint is public (no auth needed for listing), but inference requires a valid API key.
-
-## Streaming & Tool Support
-
-| Feature | Support |
-|---------|---------|
-| **Streaming** | ✅ All models |
-| **Function calling** | ✅ Most models (check `supportsFunctionCalling` in API) |
-| **Vision/Images** | ✅ Models marked with "Vision" feature |
-| **JSON mode** | ✅ Supported via `response_format` |
+- OpenClaw cannot control thinking on DeepSeek V4 models through Venice, because
+  Venice rejects DeepSeek's `thinking` control.
+- Venice manages prompt caching, including Claude cache markers.
+  `cacheRetention: "none"` removes OpenClaw's cache routing hint; it does not
+  turn off Venice's automatic cache. See
+  [Venice prompt caching](https://docs.venice.ai/guides/features/prompt-caching).
 
 ## Pricing
 
-Venice uses a credit-based system. Check [venice.ai/pricing](https://venice.ai/pricing) for current rates:
+Venice uses a credit-based system; anonymized models cost roughly the direct API
+price plus a small Venice fee. See [venice.ai/pricing](https://venice.ai/pricing).
 
-- **Private models**: Generally lower cost
-- **Anonymized models**: Similar to direct API pricing + small Venice fee
+OpenClaw uses Venice's live prices for its cost estimates, and built-in prices
+when Venice is unreachable. A model shown at zero may have an unknown price; it
+is not necessarily free. When a model has extended pricing and a prompt exceeds
+its token threshold, the higher rate applies to the whole request.
 
-## Comparison: Venice vs Direct API
+To set your own prices, use `models.providers.venice.models[].cost`:
 
-| Aspect | Venice (Anonymized) | Direct API |
-|--------|---------------------|------------|
-| **Privacy** | Metadata stripped, anonymized | Your account linked |
-| **Latency** | +10-50ms (proxy) | Direct |
-| **Features** | Most features supported | Full features |
-| **Billing** | Venice credits | Provider billing |
+| Value                | Effect                                                          |
+| -------------------- | --------------------------------------------------------------- |
+| Omitted or `{}`      | Uses Venice's prices                                            |
+| Some rates           | Missing base rates come from Venice; extended tiers are removed |
+| `tieredPricing: []`  | Flat pricing, no extended tier                                  |
+| `tieredPricing` list | Your tiers                                                      |
 
-## Usage Examples
-
-```bash
-# Use default private model
-openclaw chat --model venice/llama-3.3-70b
-
-# Use Claude via Venice (anonymized)
-openclaw chat --model venice/claude-opus-45
-
-# Use uncensored model
-openclaw chat --model venice/venice-uncensored
-
-# Use vision model with image
-openclaw chat --model venice/qwen3-vl-235b-a22b
-
-# Use coding model
-openclaw chat --model venice/qwen3-coder-480b-a35b-instruct
-```
+A `cost` saved in your config never updates by itself. To return to Venice's
+prices, back up your config and remove the `cost` fields you do not want. See
+[Token use and costs](/reference/token-use).
 
 ## Troubleshooting
 
-### API key not recognized
-
-```bash
-echo $VENICE_API_KEY
-openclaw models list | grep venice
-```
-
-Ensure the key starts with `vapi_`.
-
-### Model not available
-
-The Venice model catalog updates dynamically. Run `openclaw models list` to see currently available models. Some models may be temporarily offline.
-
-### Connection issues
-
-Venice API is at `https://api.venice.ai/api/v1`. Ensure your network allows HTTPS connections.
-
-## Config file example
-
-```json5
-{
-  env: { VENICE_API_KEY: "vapi_..." },
-  agents: { defaults: { model: { primary: "venice/llama-3.3-70b" } } },
-  models: {
-    mode: "merge",
-    providers: {
-      venice: {
-        baseUrl: "https://api.venice.ai/api/v1",
-        apiKey: "${VENICE_API_KEY}",
-        api: "openai-completions",
-        models: [
-          {
-            id: "llama-3.3-70b",
-            name: "Llama 3.3 70B",
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 131072,
-            maxTokens: 8192
-          }
-        ]
-      }
-    }
-  }
-}
-```
-
-## Links
-
-- [Venice AI](https://venice.ai)
-- [API Documentation](https://docs.venice.ai)
-- [Pricing](https://venice.ai/pricing)
-- [Status](https://status.venice.ai)
+- **Key not recognized:** run `openclaw models list --provider venice` and
+  confirm the key is configured and matches the key at venice.ai **Settings →
+  API Keys**. Inference keys start with `VENICE_INFERENCE_KEY_` and admin keys
+  with `VENICE_ADMIN_KEY_`; older keys may use hyphens or no prefix. Do not
+  print or share its value.
+- **Model not available:** the catalog changes as Venice adds or retires models;
+  check `openclaw models list --all --provider venice`.
+- **Connection issues:** confirm your network allows HTTPS to
+  `https://api.venice.ai/api/v1`.

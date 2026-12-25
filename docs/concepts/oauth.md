@@ -1,135 +1,125 @@
 ---
-summary: "OAuth in OpenClaw: token exchange, storage, and multi-account patterns"
+summary: "Sign in to model providers with OAuth, keep several accounts, and fix sign-in problems"
 read_when:
-  - You want to understand OpenClaw OAuth end-to-end
+  - You want to sign in with a ChatGPT or Claude subscription
   - You hit token invalidation / logout issues
-  - You want setup-token or OAuth auth flows
   - You want multiple accounts or profile routing
+title: "OAuth"
 ---
-# OAuth
 
-OpenClaw supports “subscription auth” via OAuth for providers that offer it (notably **OpenAI Codex (ChatGPT OAuth)**). For Anthropic subscriptions, use the **setup-token** flow. This page explains:
+You can sign in to some providers with a subscription instead of an API key, notably **OpenAI (ChatGPT)** and **Anthropic (through the Claude CLI)**.
 
-- how the OAuth **token exchange** works (PKCE)
-- where tokens are **stored** (and why)
-- how to handle **multiple accounts** (profiles + per-session overrides)
+- **Control UI:** open **Settings → Models** and choose **Add account**. **Test & use** also checks a model and selects it. **Sign out** removes the saved sign-in.
+- **CLI:** run `openclaw models auth login --provider <id>`.
 
-OpenClaw also supports **provider plugins** that ship their own OAuth or API‑key
-flows. Run them via:
+For Anthropic in production, an API key is the safer choice.
 
-```bash
-openclaw models auth login --provider <id>
-```
+If the browser says **Authorization received**, return to the terminal and wait until it reports that sign-in is complete.
 
-## The token sink (why it exists)
+<a id="the-token-sink-why-it-exists" />
 
-OAuth providers commonly mint a **new refresh token** during login/refresh flows. Some providers (or OAuth clients) can invalidate older refresh tokens when a new one is issued for the same user/app.
+## Why you can get signed out
 
-Practical symptom:
-- you log in via OpenClaw *and* via Claude Code / Codex CLI → one of them randomly gets “logged out” later
+Some providers cancel your old refresh token when you sign in again with the same app. If you sign in with OpenClaw _and_ with Claude Code or Codex CLI, one of them can be signed out later.
 
-To reduce that, OpenClaw treats `auth-profiles.json` as a **token sink**:
-- the runtime reads credentials from **one place**
-- we can keep multiple profiles and route them deterministically
+To reduce this, OpenClaw keeps its own saved sign-in and refreshes it. If the provider rejects it, OpenClaw asks you to sign in again. It does not switch to another tool's saved token.
 
 ## Storage (where tokens live)
 
-Secrets are stored **per-agent**:
+| What                                      | Where                                                      |
+| ----------------------------------------- | ---------------------------------------------------------- |
+| Shared credentials and personal accounts  | `~/.openclaw/state/openclaw.sqlite`                        |
+| One agent's credentials and account order | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` |
 
-- Auth profiles (OAuth + API keys): `~/.openclaw/agents/<agentId>/agent/auth-profiles.json`
-- Runtime cache (managed automatically; don’t edit): `~/.openclaw/agents/<agentId>/agent/auth.json`
+Both follow `$OPENCLAW_STATE_DIR`. An agent without its own account uses the shared ones. For a separate account, sign in from that agent. OAuth sign-ins are not copied between agents by default, because a copy can stop the original from working.
 
-Legacy import-only file (still supported, but not the main store):
-- `~/.openclaw/credentials/oauth.json` (imported into `auth-profiles.json` on first use)
+For more, see [Auth storage](/gateway/config-secrets-env#auth-storage) and [Secrets Management](/gateway/secrets).
 
-All of the above also respect `$OPENCLAW_STATE_DIR` (state dir override). Full reference: [/gateway/configuration](/gateway/configuration#auth-storage-oauth--api-keys)
+### Upgrading older credential files
 
-## Anthropic setup-token (subscription auth)
+OpenClaw does not read credentials from `auth-profiles.json`, `auth-state.json`, or per-agent `auth.json`. Run `openclaw doctor --fix` once after you upgrade. Doctor imports the values, archives the original files, and never replaces a working saved credential.
 
-Run `claude setup-token` on any machine, then paste it into OpenClaw:
+`AUTH_PROFILE_MIGRATION_REQUIRED` means that a provider's credentials are still in an old file. Run `openclaw doctor --fix`.
 
-```bash
-openclaw models auth setup-token --provider anthropic
-```
+`openclaw doctor --fix` also imports the older `credentials/oauth.json`.
 
-If you generated the token elsewhere, paste it manually:
+## Anthropic Claude CLI reuse
 
-```bash
-openclaw models auth paste-token --provider anthropic
-```
+If you are signed in to the Claude CLI on the same machine, onboarding can reuse that login. OpenClaw prefers this when it is available. A setup-token also works. See [Claude CLI billing](/providers/anthropic#billing-and-claude-p) for plan limits and extra usage.
 
-Verify:
+Other providers with subscription plans: [OpenAI Codex](/providers/openai), [Qwen Cloud Coding Plan](/providers/qwen), [MiniMax Coding Plan](/providers/minimax), and [Z.AI / GLM Coding Plan](/providers/zai).
 
-```bash
-openclaw models status
-```
+<a id="oauth-exchange-how-login-works" />
 
-## OAuth exchange (how login works)
+## Signing in
 
-OpenClaw’s interactive login flows are implemented in `@mariozechner/pi-ai` and wired into the wizards/commands.
+<a id="restarting-sign-in-in-model-setup" />
 
-### Anthropic (Claude Pro/Max) setup-token
+### Restarting sign-in in Models
 
-Flow shape:
+If you start the same sign-in again, it replaces your unfinished one. Use the newest browser link. The old one stops working. If another sign-in is already saving, let it finish first.
 
-1) run `claude setup-token`
-2) paste the token into OpenClaw
-3) store as a token auth profile (no refresh)
+### Anthropic setup-token
 
-The wizard path is `openclaw onboard` → auth choice `setup-token` (Anthropic).
+1. Run `claude setup-token` on any machine with Claude Code.
+2. In OpenClaw, choose the Anthropic setup-token or paste-token method and enter the token.
+
+Model refs stay `anthropic/...`.
 
 ### OpenAI Codex (ChatGPT OAuth)
 
-Flow shape (PKCE):
+```bash
+openclaw models auth login --provider openai
+```
 
-1) generate PKCE verifier/challenge + random `state`
-2) open `https://auth.openai.com/oauth/authorize?...`
-3) try to capture callback on `http://127.0.0.1:1455/auth/callback`
-4) if callback can’t bind (or you’re remote/headless), paste the redirect URL/code
-5) exchange at `https://auth.openai.com/oauth/token`
-6) extract `accountId` from the access token and store `{ access, refresh, expires, accountId }`
+You can also run `openclaw onboard` and choose `openai`.
 
-Wizard path is `openclaw onboard` → auth choice `openai-codex`.
+- **Browser on another computer:** paste the redirect URL or code into the terminal.
+- **Callback address:** the browser returns to `http://localhost:1455/auth/callback`. Set `OPENCLAW_OAUTH_CALLBACK_HOST` to use another loopback host.
+- **Several ChatGPT workspaces with one email:** sign in once for each, and choose the workspace on OpenAI's page. Each one is saved separately.
+- **Profile names:** choose one with `--profile-id openai:<name>`. If OpenClaw cannot tell whether it is safe to replace a profile, sign in again with a different name.
+- **Older `openai-codex` names:** `openclaw doctor --fix` changes `openai-codex:*` profiles and `auth.order.openai-codex` to `openai`. Check the new names with `openclaw models auth list --provider openai` before you use them in `auth.order` or `/model ...@<profileId>`.
 
 ## Refresh + expiry
 
-Profiles store an `expires` timestamp.
+OpenClaw refreshes OAuth sign-ins for you. For Claude CLI logins, it uses the login that the CLI maintains.
 
-At runtime:
-- if `expires` is in the future → use the stored access token
-- if expired → refresh (under a file lock) and overwrite the stored credentials
-
-The refresh flow is automatic; you generally don't need to manage tokens manually.
+- If a sign-in has an end date, status and Doctor warn you within 24 hours of it. Sign in again before then.
+- `refresh_failed` means that you must sign in again.
+- Static tokens, and OAuth without automatic refresh, stop working when they expire.
 
 ## Multiple accounts (profiles) + routing
 
-Two patterns:
-
 ### 1) Preferred: separate agents
 
-If you want “personal” and “work” to never interact, use isolated agents (separate sessions + credentials + workspace):
+To keep "personal" and "work" fully apart, use separate agents. Each has its own sessions, accounts, and workspace:
 
 ```bash
 openclaw agents add work
 openclaw agents add personal
 ```
 
-Then configure auth per-agent (wizard) and route chats to the right agent.
+Then sign in for each agent, and [route chats](/concepts/multi-agent) to the right one.
 
 ### 2) Advanced: multiple profiles in one agent
 
-`auth-profiles.json` supports multiple profile IDs for the same provider.
+One agent can have several accounts for a provider. When you add a second one, OpenClaw offers a name such as **Work**.
 
-Pick which profile is used:
-- globally via config ordering (`auth.order`)
-- per-session via `/model ...@<profileId>`
+Choose which account is used:
 
-Example (session override):
-- `/model Opus@anthropic:work`
+- For all sessions, set the order in `auth.order`. See [Rotation order](/concepts/model-failover#rotation-order).
+- For one session, use `/model ...@<profileId> -s`, for example `/model Opus@anthropic:work -s`.
 
-How to see what profile IDs exist:
-- `openclaw channels list --json` (shows `auth[]`)
+To see profile IDs, run `openclaw models auth list --provider <id>`.
 
-Related docs:
-- [/concepts/model-failover](/concepts/model-failover) (rotation + cooldown rules)
-- [/tools/slash-commands](/tools/slash-commands) (command surface)
+### 3) Multi-user: personal accounts
+
+On a shared Gateway, each signed-in person can add their own accounts in **Settings → Profile → Saved accounts**, or with `openclaw models accounts login`. To list them, run `openclaw models accounts list`. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
+
+## Related
+
+- [OpenAI authentication](/providers/openai/authentication) - login methods, identity, and capabilities
+- [Authentication](/gateway/authentication) - model provider auth overview
+- [Secrets](/gateway/secrets) - credential storage and SecretRef
+- [Configuration Reference](/gateway/config-secrets-env#auth-storage) - auth config keys
+- [Auth credential semantics](/auth-credential-semantics) - the shared rules for auth profile ordering and runtime credential resolution

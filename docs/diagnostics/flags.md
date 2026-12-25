@@ -3,87 +3,121 @@ summary: "Diagnostics flags for targeted debug logs"
 read_when:
   - You need targeted debug logs without raising global logging levels
   - You need to capture subsystem-specific logs for support
+title: "Diagnostics flags"
 ---
-# Diagnostics Flags
 
-Diagnostics flags let you enable targeted debug logs without turning on verbose logging everywhere. Flags are opt-in and have no effect unless a subsystem checks them.
+Diagnostics flags turn on extra logging for one subsystem without raising
+`logging.level` globally.
 
 ## How it works
 
-- Flags are strings (case-insensitive).
-- You can enable flags in config or via an env override.
-- Wildcards are supported:
-  - `telegram.*` matches `telegram.http`
-  - `*` enables all flags
+- Set flags in `diagnostics.flags` or the `OPENCLAW_DIAGNOSTICS` environment variable. OpenClaw combines both lists and ignores case.
+- `name.*` matches `name` and anything under it. For example, `telegram.*` matches `telegram.http`.
+- `*` or `all` enables every flag.
+- Changes to `diagnostics.flags` apply without a restart. A flag set in the environment needs one.
+
+<a id="sqlite-worker-timing" />
+
+## Known flags
+
+| Flag                   | Enables                                                              |
+| ---------------------- | -------------------------------------------------------------------- |
+| `telegram.http`        | Telegram Bot API HTTP error logging                                  |
+| `brave.http`           | Brave Search request, response, and cache logging                    |
+| `profiler`             | Both the reply profiler and the Codex profiler                       |
+| `reply.profiler`       | Reply-stage profiler only                                            |
+| `codex.profiler`       | Codex app-server profiler only                                       |
+| `health`               | Gateway health check, account, and binding details                   |
+| `ingress.timing`       | Session load, model selection, and model catalog timings             |
+| `plugin.load-profile`  | Plugin module load timings (environment only)                        |
+| `sqlite.worker-timing` | SQLite write request timings in diagnostic events (environment only) |
+| `timeline`             | JSONL timeline file (see [below](#timeline-artifacts))               |
 
 ## Enable via config
 
 ```json
 {
   "diagnostics": {
-    "flags": ["telegram.http"]
+    "flags": ["telegram.http", "brave.http", "health"]
   }
 }
 ```
-
-Multiple flags:
-
-```json
-{
-  "diagnostics": {
-    "flags": ["telegram.http", "gateway.*"]
-  }
-}
-```
-
-Restart the gateway after changing flags.
 
 ## Env override (one-off)
 
 ```bash
-OPENCLAW_DIAGNOSTICS=telegram.http,telegram.payload
+OPENCLAW_DIAGNOSTICS=telegram.http,brave.http
 ```
 
-Disable all flags:
+Values split on commas or whitespace. Special values:
+
+| Value                       | Effect                                   |
+| --------------------------- | ---------------------------------------- |
+| `0`, `false`, `off`, `none` | Disable all flags, overriding config too |
+| `1`, `true`, `all`, `*`     | Enable every flag                        |
+
+## Profiler flags
+
+OpenClaw always warns about slow replies and slow Codex startup: 5 seconds or more in one stage, or 10 seconds in total. Profiler flags lower these limits to 500 milliseconds and 1 second, and add detail.
 
 ```bash
-OPENCLAW_DIAGNOSTICS=0
+OPENCLAW_DIAGNOSTICS=profiler openclaw gateway run
 ```
+
+Use `reply.profiler` or `codex.profiler` to enable just one.
+
+## Timeline artifacts
+
+The `timeline` flag writes startup and runtime timing events to a JSONL file:
+
+```bash
+OPENCLAW_DIAGNOSTICS=timeline \
+OPENCLAW_DIAGNOSTICS_TIMELINE_PATH=/tmp/openclaw-timeline.jsonl \
+openclaw gateway run
+```
+
+You can also enable `timeline` in `diagnostics.flags`, but the first startup events are then missing. The output path always comes from `OPENCLAW_DIAGNOSTICS_TIMELINE_PATH`; there is no config key for it.
+
+To add event-loop delay samples, also set `OPENCLAW_DIAGNOSTICS_EVENT_LOOP=1`.
+
+Read the file after the process exits, because a killed process can lose the last events. Do not add `model.usage` events to the usage in `provider.request` events; they can repeat the same call.
+
+The timeline contains no prompts or replies. It does contain process ids, plugin ids, provider operation names, and startup error messages, so review it before sharing.
 
 ## Where logs go
 
-Flags emit logs into the standard diagnostics log file. By default:
+Flags write to the standard log file. By default:
 
 ```
-/tmp/openclaw/openclaw-YYYY-MM-DD.log
+~/.openclaw/logs/openclaw-YYYY-MM-DD.log
 ```
 
-If you set `logging.file`, use that path instead. Logs are JSONL (one JSON object per line). Redaction still applies based on `logging.redactSensitive`.
+Named profiles use `~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log`. Redaction always applies. See [Logging](/gateway/logging) to change the location, level, or rotation.
 
 ## Extract logs
 
-Pick the latest log file:
+Read the active profile's latest log file:
 
 ```bash
-ls -t /tmp/openclaw/openclaw-*.log | head -n 1
+openclaw logs --plain
+# Named profile example:
+openclaw --profile work logs --plain
 ```
 
 Filter for Telegram HTTP diagnostics:
 
 ```bash
-rg "telegram http error" /tmp/openclaw/openclaw-*.log
+openclaw logs --plain --limit 5000 | rg "telegram http error"
 ```
 
-Or tail while reproducing:
-
-```bash
-tail -f /tmp/openclaw/openclaw-$(date +%F).log | rg "telegram http error"
-```
-
-For remote gateways, you can also use `openclaw logs --follow` (see [/cli/logs](/cli/logs)).
+For Brave Search, filter for `brave http`. Add `--follow` to watch the log while you reproduce the problem. This also works with a [remote Gateway](/cli/logs).
 
 ## Notes
 
-- If `logging.level` is set higher than `warn`, these logs may be suppressed. Default `info` is fine.
-- Flags are safe to leave enabled; they only affect log volume for the specific subsystem.
-- Use [/logging](/logging) to change log destinations, levels, and redaction.
+- If `logging.level` is `error`, `fatal`, or `silent`, flag output may be hidden. The default `info` is fine.
+- `brave.http` logs your search queries, which can be sensitive. It does not log the API key or response bodies.
+
+## Related
+
+- [Gateway diagnostics](/gateway/diagnostics)
+- [Gateway troubleshooting](/gateway/troubleshooting)

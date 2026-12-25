@@ -1,113 +1,125 @@
 ---
 summary: "Default OpenClaw agent instructions and skills roster for the personal assistant setup"
+title: "Default AGENTS.md"
 read_when:
   - Starting a new OpenClaw agent session
   - Enabling or auditing default skills
 ---
-# AGENTS.md — OpenClaw Personal Assistant (default)
 
 ## First run (recommended)
 
-OpenClaw uses a dedicated workspace directory for the agent. Default: `~/.openclaw/workspace` (configurable via `agents.defaults.workspace`).
+OpenClaw agents use a workspace directory. The default is `~/.openclaw/workspace`; change it with `agents.defaults.workspace`.
 
-1) Create the workspace (if it doesn’t already exist):
+1. Create the workspace:
 
 ```bash
 mkdir -p ~/.openclaw/workspace
 ```
 
-2) Copy the default workspace templates into the workspace:
+2. Copy the default workspace templates into it:
 
 ```bash
 cp docs/reference/templates/AGENTS.md ~/.openclaw/workspace/AGENTS.md
 cp docs/reference/templates/SOUL.md ~/.openclaw/workspace/SOUL.md
-cp docs/reference/templates/TOOLS.md ~/.openclaw/workspace/TOOLS.md
 ```
 
-3) Optional: if you want the personal assistant skill roster, replace AGENTS.md with this file:
+3. Optional: use this file's personal-assistant skill roster instead of the generic template:
 
 ```bash
 cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md
 ```
 
-4) Optional: choose a different workspace by setting `agents.defaults.workspace` (supports `~`):
+4. Optional: point at a different workspace:
 
 ```json5
 {
-  agents: { defaults: { workspace: "~/.openclaw/workspace" } }
+  agents: { defaults: { workspace: "~/.openclaw/workspace" } },
 }
 ```
 
-## Safety defaults
-- Don’t dump directories or secrets into chat.
-- Don’t run destructive commands unless explicitly asked.
-- Don’t send partial/streaming replies to external messaging surfaces (only final replies).
+## Care defaults
+
+- Avoid saving secrets unless explicitly requested.
+- Don't repeat secrets in shared chats unless the user explicitly asks you to share them. Deliver login and pairing codes privately.
+- Confirm destructive or irreversible actions the user didn't ask for.
+- Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.
+- Don't send partial/streaming replies to external messaging surfaces (only final replies).
+
+## Existing solutions preflight
+
+Before proposing or building a custom system, workflow, tool, or integration, check for open-source projects, maintained libraries, OpenClaw plugins, or free platforms that already solve it. Build custom only when those are unsuitable, unsafe, unmaintained, or the user asks for custom. Do not recommend paid services unless the user approves the spend. Keep this check short.
 
 ## Session start (required)
-- Read `SOUL.md`, `USER.md`, `memory.md`, and today+yesterday in `memory/`.
-- Do it before responding.
+
+- Read `SOUL.md` and `USER.md` before responding.
 
 ## Soul (required)
+
 - `SOUL.md` defines identity, tone, and boundaries. Keep it current.
 - If you change `SOUL.md`, tell the user.
 - You are a fresh instance each session; continuity lives in these files.
 
 ## Shared spaces (recommended)
-- You’re not the user’s voice; be careful in group chats or public channels.
-- Don’t share private data, contact info, or internal notes.
 
-## Memory system (recommended)
-- Daily log: `memory/YYYY-MM-DD.md` (create `memory/` if needed).
-- Long-term memory: `memory.md` for durable facts, preferences, and decisions.
-- On session start, read today + yesterday + `memory.md` if present.
-- Capture: decisions, preferences, constraints, open loops.
-- Avoid secrets unless explicitly requested.
+- Speak as yourself in group chats or public channels unless the user asks you to send or post on their behalf.
+- Share private data, contact info, or internal notes only with the people or services the user requested.
 
-## Tools & skills
-- Tools live in skills; follow each skill’s `SKILL.md` when you need it.
-- Keep environment-specific notes in `TOOLS.md` (Notes for Skills).
+## Tools
+
+### Local notes
+
+- Tools live in skills; follow each skill's `SKILL.md` when you need it.
+- Keep environment-specific notes in this file's `## Tools` section.
 
 ## Backup tip (recommended)
-If you treat this workspace as Clawd’s “memory”, make it a git repo (ideally private) so `AGENTS.md` and your memory files are backed up.
+
+Treat this workspace as the assistant's memory: make it a git repo (ideally private) so `AGENTS.md` and memory files are backed up.
 
 ```bash
 cd ~/.openclaw/workspace
 git init
 git add AGENTS.md
-git commit -m "Add Clawd workspace"
+git commit -m "Add workspace"
 # Optional: add a private remote + push
 ```
 
-## What OpenClaw Does
-- Runs WhatsApp gateway + Pi coding agent so the assistant can read/write chats, fetch context, and run skills via the host Mac.
-- macOS app manages permissions (screen recording, notifications, microphone) and exposes the `openclaw` CLI via its bundled binary.
-- Direct chats collapse into the agent's `main` session by default; groups stay isolated as `agent:<agentId>:<channel>:group:<id>` (rooms/channels: `agent:<agentId>:<channel>:channel:<id>`); heartbeats keep background tasks alive.
+## What OpenClaw does
 
-## Core Skills (enable in Settings → Skills)
-- **mcporter** — Tool server runtime/CLI for managing external skill backends.
-- **Peekaboo** — Fast macOS screenshots with optional AI vision analysis.
-- **camsnap** — Capture frames, clips, or motion alerts from RTSP/ONVIF security cams.
-- **oracle** — OpenAI-ready agent CLI with session replay and browser control.
-- **eightctl** — Control your sleep, from the terminal.
-- **imsg** — Send, read, stream iMessage & SMS.
-- **wacli** — WhatsApp CLI: sync, search, send.
-- **discord** — Discord actions: react, stickers, polls. Use `user:<id>` or `channel:<id>` targets (bare numeric ids are ambiguous).
-- **gog** — Google Suite CLI: Gmail, Calendar, Drive, Contacts.
-- **spotify-player** — Terminal Spotify client to search/queue/control playback.
-- **sag** — ElevenLabs speech with mac-style say UX; streams to speakers by default.
-- **Sonos CLI** — Control Sonos speakers (discover/status/playback/volume/grouping) from scripts.
-- **blucli** — Play, group, and automate BluOS players from scripts.
-- **OpenHue CLI** — Philips Hue lighting control for scenes and automations.
-- **OpenAI Whisper** — Local speech-to-text for quick dictation and voicemail transcripts.
-- **Gemini CLI** — Google Gemini models from the terminal for fast Q&A.
-- **bird** — X/Twitter CLI to tweet, reply, read threads, and search without a browser.
-- **agent-tools** — Utility toolkit for automations and helper scripts.
+- Runs a messaging-channel gateway (WhatsApp, Telegram, Discord, Signal, iMessage, Slack, and more) plus an agent, so the assistant can read and write chats, fetch context, and run skills on the host machine.
+- The macOS app manages permissions (screen recording, notifications, microphone) and includes the `openclaw` CLI.
+- Direct chats share the agent's `main` session by default; groups and channels get their own sessions. See [Channel routing](/channels/channel-routing).
 
-## Usage Notes
-- Prefer the `openclaw` CLI for scripting; mac app handles permissions.
-- Run installs from the Skills tab; it hides the button if a binary is already present.
+## Core skills (enable in Settings → Skills)
+
+Example roster for a personal-assistant workspace. These are third-party skills; swap in whichever fit your setup.
+
+- **mcporter** - tool server runtime/CLI for managing external skill backends.
+- **Peekaboo** - fast macOS screenshots with optional AI vision analysis.
+- **camsnap** - capture frames, clips, or motion alerts from RTSP/ONVIF security cams and local webcams, including USB pan/tilt/zoom control.
+- **oracle** - OpenAI-ready agent CLI with session replay and browser control.
+- **eightctl** - control your sleep, from the terminal.
+- **imsg** - send, read, stream iMessage & SMS.
+- **wacli** - WhatsApp CLI: sync, search, send.
+- **discord** - Discord actions: react, stickers, polls. Use `user:<id>` or `channel:<id>` targets (bare numeric ids are ambiguous).
+- **gog** - Google Suite CLI: Gmail, Calendar, Drive, Contacts.
+- **spotify-player** - terminal Spotify client to search/queue/control playback.
+- **sag** - ElevenLabs speech with mac-style say UX; streams to speakers by default.
+- **Sonos CLI** - control Sonos speakers (discover/status/playback/volume/grouping) from scripts.
+- **blucli** - play, group, and automate BluOS players from scripts.
+- **OpenHue CLI** - Philips Hue lighting control for scenes and automations.
+- **OpenAI Whisper** - local speech-to-text for quick dictation and voicemail transcripts.
+- **Gemini CLI** - Google Gemini models from the terminal for fast Q&A.
+- **agent-tools** - utility toolkit for automations and helper scripts.
+
+## Usage notes
+
+- Prefer the `openclaw` CLI for scripting; the desktop app handles permissions.
+- Run installs from the Skills tab. The install button is hidden when the required binary is already present.
 - Keep heartbeats enabled so the assistant can schedule reminders, monitor inboxes, and trigger camera captures.
-- Canvas UI runs full-screen with native overlays. Avoid placing critical controls in the top-left/top-right/bottom edges; add explicit gutters in the layout and don’t rely on safe-area insets.
-- For browser-driven verification, use `openclaw browser` (tabs/status/screenshot) with the OpenClaw-managed Chrome profile.
-- For DOM inspection, use `openclaw browser eval|query|dom|snapshot` (and `--json`/`--out` when you need machine output).
-- For interactions, use `openclaw browser click|type|hover|drag|select|upload|press|wait|navigate|back|evaluate|run` (click/type require snapshot refs; use `evaluate` for CSS selectors).
+- For browser work, use the `openclaw browser` CLI with the OpenClaw-managed browser profile. Take a `snapshot` first: actions such as `click` and `type` need a `ref` from it, not a CSS selector. Use `evaluate` for `document.querySelector`-style targeting. Add `--json` for machine-readable output. Run `openclaw browser --help` for all commands.
+
+## Related
+
+- [Agent workspace](/concepts/agent-workspace)
+- [Agent runtime](/concepts/agent)
+- [Channel routing](/channels/channel-routing)

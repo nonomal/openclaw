@@ -1,56 +1,63 @@
 ---
-summary: "Voice wake and push-to-talk modes plus routing details in the mac app"
+summary: "Use wake words and push-to-talk in the macOS app"
 read_when:
-  - Working on voice wake or PTT pathways
+  - Setting up wake words or push-to-talk on a Mac
+  - Voice Wake cannot be enabled or does not send
+title: "Voice wake (macOS)"
 ---
-# Voice Wake & Push-to-Talk
 
+## Requirements
+
+Voice Wake and push-to-talk require macOS 26.2 or newer.
+
+Voice Wake also needs on-device speech recognition for the selected language and never
+uses network recognition. Push-to-talk, Talk Mode, and Quick Chat dictation may use Apple's
+network services.
 
 ## Modes
-- **Wake-word mode** (default): always-on Speech recognizer waits for trigger tokens (`swabbleTriggerWords`). On match it starts capture, shows the overlay with partial text, and auto-sends after silence.
-- **Push-to-talk (Right Option hold)**: hold the right Option key to capture immediately—no trigger needed. The overlay appears while held; releasing finalizes and forwards after a short delay so you can tweak text.
 
-## Runtime behavior (wake-word)
-- Speech recognizer lives in `VoiceWakeRuntime`.
-- Trigger only fires when there’s a **meaningful pause** between the wake word and the next word (~0.55s gap). The overlay/chime can start on the pause even before the command begins.
-- Silence windows: 2.0s when speech is flowing, 5.0s if only the trigger was heard.
-- Hard stop: 120s to prevent runaway sessions.
-- Debounce between sessions: 350ms.
-- Overlay is driven via `VoiceWakeOverlayController` with committed/volatile coloring.
-- After send, recognizer restarts cleanly to listen for the next trigger.
+- **Wake word** (default): the Mac listens on-device for a trigger word. Pause briefly after
+  the trigger, then speak. It sends after 2 seconds of silence, or 5 seconds if it heard only
+  the trigger. A capture ends after 120 seconds.
+- **Push-to-talk**: hold the right Option key and speak. Release it to send. This needs
+  Microphone, Speech Recognition, and Accessibility or Input Monitoring permission. Some
+  external keyboards do not report the right Option key correctly.
 
-## Lifecycle invariants
-- If Voice Wake is enabled and permissions are granted, the wake-word recognizer should be listening (except during an explicit push-to-talk capture).
-- Overlay visibility (including manual dismiss via the X button) must never prevent the recognizer from resuming.
+The wake word pauses while push-to-talk or Talk Mode uses the microphone. Push-to-talk is
+unavailable during Talk Mode. For how the on-screen text behaves, see
+[Voice overlay](/platforms/mac/voice-overlay).
 
-## Sticky overlay failure mode (previous)
-Previously, if the overlay got stuck visible and you manually closed it, Voice Wake could appear “dead” because the runtime’s restart attempt could be blocked by overlay visibility and no subsequent restart was scheduled.
+<a id="user-facing-settings" />
 
-Hardening:
-- Wake runtime restart is no longer blocked by overlay visibility.
-- Overlay dismiss completion triggers a `VoiceWakeRuntime.refresh(...)` via `VoiceSessionCoordinator`, so manual X-dismiss always resumes listening.
+## Settings
 
-## Push-to-talk specifics
-- Hotkey detection uses a global `.flagsChanged` monitor for **right Option** (`keyCode 61` + `.option`). We only observe events (no swallowing).
-- Capture pipeline lives in `VoicePushToTalk`: starts Speech immediately, streams partials to the overlay, and calls `VoiceWakeForwarder` on release.
-- When push-to-talk starts we pause the wake-word runtime to avoid dueling audio taps; it restarts automatically after release.
-- Permissions: requires Microphone + Speech; seeing events needs Accessibility/Input Monitoring approval.
-- External keyboards: some may not expose right Option as expected—offer a fallback shortcut if users report misses.
+Open **Dashboard → Settings → Talk → This Mac**. Microphone and speech permissions are
+under **Dashboard → Settings → This Mac → Permissions**.
 
-## User-facing settings
-- **Voice Wake** toggle: enables wake-word runtime.
-- **Hold Cmd+Fn to talk**: enables the push-to-talk monitor. Disabled on macOS < 26.
-- Language & mic pickers, live level meter, trigger-word table, tester (local-only; does not forward).
-- Mic picker preserves the last selection if a device disconnects, shows a disconnected hint, and temporarily falls back to the system default until it returns.
-- **Sounds**: chimes on trigger detect and on send; defaults to the macOS “Glass” system sound. You can pick any `NSSound`-loadable file (e.g. MP3/WAV/AIFF) for each event or choose **No Sound**.
+- **Voice Wake** turns wake-word listening on or off. If your language lacks on-device
+  recognition, the page explains why it cannot be enabled.
+- **Hold Right Option to talk** turns on push-to-talk.
+- Language and microphone pickers select this Mac's input. If the selected microphone
+  disconnects, the app uses the system default until it returns.
+- The microphone test shows a live level meter and does not send speech.
+- Trigger words are [Gateway settings](/nodes/voicewake). The Mac uses the Primary Gateway's
+  list.
+- Other options cover trigger and send chimes, starting Talk Mode on wake, Talk phase
+  sounds, Shift-to-stop, and realtime relay.
 
-## Forwarding behavior
-- When Voice Wake is enabled, transcripts are forwarded to the active gateway/agent (the same local vs remote mode used by the rest of the mac app).
-- Replies are delivered to the **last-used main provider** (WhatsApp/Telegram/Discord/WebChat). If delivery fails, the error is logged and the run is still visible via WebChat/session logs.
+<a id="forwarding-behavior" />
 
-## Forwarding payload
-- `VoiceWakeForwarder.prefixedTranscript(_:)` prepends the machine hint before sending. Shared between wake-word and push-to-talk paths.
+## Where your message goes
 
-## Quick verification
-- Toggle push-to-talk on, hold Cmd+Fn, speak, release: overlay should show partials then send.
-- While holding, menu-bar ears should stay enlarged (uses `triggerVoiceEars(ttl:nil)`); they drop after release.
+The message goes to the active WebChat session, or to the Gateway's main session. The reply
+uses that session's delivery channel, or WebChat if it has none. OpenClaw adds a line with
+this Mac's name before your text.
+
+If sending fails, the overlay keeps the text so you can retry. "Sent" means the Gateway
+accepted the message, not that the agent finished.
+
+## Related
+
+- [Voice wake](/nodes/voicewake)
+- [Voice overlay](/platforms/mac/voice-overlay)
+- [macOS app](/platforms/macos)

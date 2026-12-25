@@ -1,261 +1,74 @@
 ---
-summary: "iMessage support via imsg (JSON-RPC over stdio), setup, and chat_id routing"
+summary: "Native iMessage support via imsg (JSON-RPC over stdio), with private API actions for replies, tapbacks, effects, polls, attachments, and group management. Preferred for new OpenClaw iMessage setups when host requirements fit."
 read_when:
   - Setting up iMessage support
   - Debugging iMessage send/receive
+title: "iMessage"
 ---
-# iMessage (imsg)
 
+<Note>
+Run the Gateway and `imsg` on the same Mac, signed in to Messages. If your Gateway runs elsewhere, set `channels.imessage.cliPath` to an [SSH wrapper](/channels/imessage/setup#quick-setup) that runs `imsg` on the Mac.
 
-Status: external CLI integration. Gateway spawns `imsg rpc` (JSON-RPC over stdio).
+Coming from BlueBubbles? It is not supported. Follow [Coming from BlueBubbles](/channels/imessage-from-bluebubbles).
+</Note>
 
-## Quick setup (beginner)
-1) Ensure Messages is signed in on this Mac.
-2) Install `imsg`:
-   - `brew install steipete/tap/imsg`
-3) Configure OpenClaw with `channels.imessage.cliPath` and `channels.imessage.dbPath`.
-4) Start the gateway and approve any macOS prompts (Automation + Full Disk Access).
+OpenClaw uses the `imsg` command-line tool and needs no separate server or port. Basic setup sends and receives text and media. Replies, tapbacks, effects, polls, and group actions also need the [private API](/channels/imessage/private-api), which requires disabling System Integrity Protection.
 
-Minimal config:
-```json5
-{
-  channels: {
-    imessage: {
-      enabled: true,
-      cliPath: "/usr/local/bin/imsg",
-      dbPath: "/Users/<you>/Library/Messages/chat.db"
-    }
-  }
-}
-```
+Messages missed while the Gateway was down are [recovered automatically](/channels/imessage/messaging#inbound-recovery-after-a-bridge-or-gateway-restart).
 
-## What it is
-- iMessage channel backed by `imsg` on macOS.
-- Deterministic routing: replies always go back to iMessage.
-- DMs share the agent's main session; groups are isolated (`agent:<agentId>:imessage:group:<chat_id>`).
-- If a multi-participant thread arrives with `is_group=false`, you can still isolate it by `chat_id` using `channels.imessage.groups` (see “Group-ish threads” below).
+<CardGroup cols={3}>
+  <Card title="Setup" icon="rocket" href="/channels/imessage/setup">
+    Install the plugin, set up `imsg`, and grant the macOS permissions.
+  </Card>
+  <Card title="Private API" icon="wand-sparkles" href="/channels/imessage/private-api">
+    Disable SIP, inject the helper, and unlock the native actions.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/channels/troubleshooting#imessage">
+    Fixes for silent inbound, ignored chats, and failed attachments.
+  </Card>
+</CardGroup>
 
-## Config writes
-By default, iMessage is allowed to write config updates triggered by `/config set|unset` (requires `commands.config: true`).
+## What each page covers
 
-Disable with:
-```json5
-{
-  channels: { imessage: { configWrites: false } }
-}
-```
+- <a id="install-the-plugin" /><a id="quick-setup" /><a id="requirements-and-permissions-(macos)" /><a id="requirements-and-permissions-macos" /><a id="local-mac-fast-path" /><a id="install-and-verify-imsg" /><a id="configure-openclaw" /><a id="start-gateway" /><a id="approve-first-dm-pairing-default-dmpolicy" /><a id="remote-mac-over-ssh" /><a id="ssh-wrapper-sends-fail-with-appleevents-1743" />[iMessage setup](/channels/imessage/setup) — install the plugin, set up `imsg` on the Messages Mac, and grant Full Disk Access and Automation.
+- <a id="enabling-the-imsg-private-api" /><a id="setup" /><a id="when-sip-stays-enabled" />[Enabling the imsg private API](/channels/imessage/private-api) — the SIP and library-validation procedure, helper injection, and what stays available when SIP stays on.
+- <a id="access-control-and-routing" /><a id="acp-conversation-bindings" /><a id="config-writes" /><a id="dm-policy" /><a id="group-policy-%2B-mentions" /><a id="sessions-and-deterministic-replies" />[iMessage access control and routing](/channels/imessage/access-control) — DM and group policy, mention gating, per-group prompts, ACP bindings, and config writes.
+- <a id="deployment-patterns" /><a id="dedicated-bot-macos-user-separate-imessage-identity" /><a id="remote-mac-over-tailscale-example" /><a id="multi-account-pattern" /><a id="direct-message-history" />[iMessage deployment patterns](/channels/imessage/deployment) — dedicated bot macOS user, remote Mac over Tailscale, multi-account, and DM history.
+- <a id="media%2C-chunking%2C-and-delivery-targets" /><a id="media-chunking-and-delivery-targets" /><a id="attachments-and-media" /><a id="outbound-text-and-chunking" /><a id="addressing-formats" />[iMessage media and attachments](/channels/imessage/media) — attachment ingestion and staging, outbound chunking, and delivery target formats.
+- <a id="private-api-actions" /><a id="available-actions" /><a id="message-ids" /><a id="capability-detection" /><a id="read-receipts-and-typing" /><a id="inbound-tapbacks" /><a id="approval-polls-and-reactions" /><a id="question-reactions-1-2-3-4" />[iMessage private API actions](/channels/imessage/rich-messages) — tapbacks, threaded replies, effects, native polls, approval controls, and agent questions.
+- <a id="coalescing-split-send-dms-command--url-in-one-composition" /><a id="coalescing-split-send-dms-(command-%2B-url-in-one-composition)" /><a id="inbound-recovery-after-a-bridge-or-gateway-restart" /><a id="operator-visible-signal" /><a id="migration" /><a id="coalescing-split-send-dms-command-+-url-in-one-composition" />[iMessage message behavior](/channels/imessage/messaging) — split-send DM coalescing and automatic inbound recovery after a restart.
+- <a id="troubleshooting" /><a id="imsg-not-found-or-rpc-unsupported" /><a id="messages-send-but-inbound-imessages-do-not-arrive" /><a id="gateway-is-not-running-on-macos" /><a id="dms-are-ignored" /><a id="group-messages-are-ignored" /><a id="remote-attachments-fail" /><a id="macos-permission-prompts-were-missed" />[iMessage troubleshooting](/channels/troubleshooting#imessage) — symptom-first fixes for send, receive, permissions, and remote attachments.
 
-## Requirements
-- macOS with Messages signed in.
-- Full Disk Access for OpenClaw + `imsg` (Messages DB access).
-- Automation permission when sending.
-- `channels.imessage.cliPath` can point to any command that proxies stdin/stdout (for example, a wrapper script that SSHes to another Mac and runs `imsg rpc`).
+<a id="configuration-reference-pointers" />
 
-## Setup (fast path)
-1) Ensure Messages is signed in on this Mac.
-2) Configure iMessage and start the gateway.
+## Related
 
-### Dedicated bot macOS user (for isolated identity)
-If you want the bot to send from a **separate iMessage identity** (and keep your personal Messages clean), use a dedicated Apple ID + a dedicated macOS user.
-
-1) Create a dedicated Apple ID (example: `my-cool-bot@icloud.com`).
-   - Apple may require a phone number for verification / 2FA.
-2) Create a macOS user (example: `openclawhome`) and sign into it.
-3) Open Messages in that macOS user and sign into iMessage using the bot Apple ID.
-4) Enable Remote Login (System Settings → General → Sharing → Remote Login).
-5) Install `imsg`:
-   - `brew install steipete/tap/imsg`
-6) Set up SSH so `ssh <bot-macos-user>@localhost true` works without a password.
-7) Point `channels.imessage.accounts.bot.cliPath` at an SSH wrapper that runs `imsg` as the bot user.
-
-First-run note: sending/receiving may require GUI approvals (Automation + Full Disk Access) in the *bot macOS user*. If `imsg rpc` looks stuck or exits, log into that user (Screen Sharing helps), run a one-time `imsg chats --limit 1` / `imsg send ...`, approve prompts, then retry.
-
-Example wrapper (`chmod +x`). Replace `<bot-macos-user>` with your actual macOS username:
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Run an interactive SSH once first to accept host keys:
-#   ssh <bot-macos-user>@localhost true
-exec /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 -T <bot-macos-user>@localhost \
-  "/usr/local/bin/imsg" "$@"
-```
-
-Example config:
-```json5
-{
-  channels: {
-    imessage: {
-      enabled: true,
-      accounts: {
-        bot: {
-          name: "Bot",
-          enabled: true,
-          cliPath: "/path/to/imsg-bot",
-          dbPath: "/Users/<bot-macos-user>/Library/Messages/chat.db"
-        }
-      }
-    }
-  }
-}
-```
-
-For single-account setups, use flat options (`channels.imessage.cliPath`, `channels.imessage.dbPath`) instead of the `accounts` map.
-
-### Remote/SSH variant (optional)
-If you want iMessage on another Mac, set `channels.imessage.cliPath` to a wrapper that runs `imsg` on the remote macOS host over SSH. OpenClaw only needs stdio.
-
-Example wrapper:
-```bash
-#!/usr/bin/env bash
-exec ssh -T gateway-host imsg "$@"
-```
-
-**Remote attachments:** When `cliPath` points to a remote host via SSH, attachment paths in the Messages database reference files on the remote machine. OpenClaw can automatically fetch these over SCP by setting `channels.imessage.remoteHost`:
-
-```json5
-{
-  channels: {
-    imessage: {
-      cliPath: "~/imsg-ssh",                     // SSH wrapper to remote Mac
-      remoteHost: "user@gateway-host",           // for SCP file transfer
-      includeAttachments: true
-    }
-  }
-}
-```
-
-If `remoteHost` is not set, OpenClaw attempts to auto-detect it by parsing the SSH command in your wrapper script. Explicit configuration is recommended for reliability.
-
-#### Remote Mac via Tailscale (example)
-If the Gateway runs on a Linux host/VM but iMessage must run on a Mac, Tailscale is the simplest bridge: the Gateway talks to the Mac over the tailnet, runs `imsg` via SSH, and SCPs attachments back.
-
-Architecture:
-```
-┌──────────────────────────────┐          SSH (imsg rpc)          ┌──────────────────────────┐
-│ Gateway host (Linux/VM)      │──────────────────────────────────▶│ Mac with Messages + imsg │
-│ - openclaw gateway           │          SCP (attachments)        │ - Messages signed in     │
-│ - channels.imessage.cliPath  │◀──────────────────────────────────│ - Remote Login enabled   │
-└──────────────────────────────┘                                   └──────────────────────────┘
-              ▲
-              │ Tailscale tailnet (hostname or 100.x.y.z)
-              ▼
-        user@gateway-host
-```
-
-Concrete config example (Tailscale hostname):
-```json5
-{
-  channels: {
-    imessage: {
-      enabled: true,
-      cliPath: "~/.openclaw/scripts/imsg-ssh",
-      remoteHost: "bot@mac-mini.tailnet-1234.ts.net",
-      includeAttachments: true,
-      dbPath: "/Users/bot/Library/Messages/chat.db"
-    }
-  }
-}
-```
-
-Example wrapper (`~/.openclaw/scripts/imsg-ssh`):
-```bash
-#!/usr/bin/env bash
-exec ssh -T bot@mac-mini.tailnet-1234.ts.net imsg "$@"
-```
-
-Notes:
-- Ensure the Mac is signed in to Messages, and Remote Login is enabled.
-- Use SSH keys so `ssh bot@mac-mini.tailnet-1234.ts.net` works without prompts.
-- `remoteHost` should match the SSH target so SCP can fetch attachments.
-
-Multi-account support: use `channels.imessage.accounts` with per-account config and optional `name`. See [`gateway/configuration`](/gateway/configuration#telegramaccounts--discordaccounts--slackaccounts--signalaccounts--imessageaccounts) for the shared pattern. Don't commit `~/.openclaw/openclaw.json` (it often contains tokens).
-
-## Access control (DMs + groups)
-DMs:
-- Default: `channels.imessage.dmPolicy = "pairing"`.
-- Unknown senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
-- Approve via:
-  - `openclaw pairing list imessage`
-  - `openclaw pairing approve imessage <CODE>`
-- Pairing is the default token exchange for iMessage DMs. Details: [Pairing](/start/pairing)
-
-Groups:
-- `channels.imessage.groupPolicy = open | allowlist | disabled`.
-- `channels.imessage.groupAllowFrom` controls who can trigger in groups when `allowlist` is set.
-- Mention gating uses `agents.list[].groupChat.mentionPatterns` (or `messages.groupChat.mentionPatterns`) because iMessage has no native mention metadata.
-- Multi-agent override: set per-agent patterns on `agents.list[].groupChat.mentionPatterns`.
-
-## How it works (behavior)
-- `imsg` streams message events; the gateway normalizes them into the shared channel envelope.
-- Replies always route back to the same chat id or handle.
-
-## Group-ish threads (`is_group=false`)
-Some iMessage threads can have multiple participants but still arrive with `is_group=false` depending on how Messages stores the chat identifier.
-
-If you explicitly configure a `chat_id` under `channels.imessage.groups`, OpenClaw treats that thread as a “group” for:
-- session isolation (separate `agent:<agentId>:imessage:group:<chat_id>` session key)
-- group allowlisting / mention gating behavior
-
-Example:
-```json5
-{
-  channels: {
-    imessage: {
-      groupPolicy: "allowlist",
-      groupAllowFrom: ["+15555550123"],
-      groups: {
-        "42": { "requireMention": false }
-      }
-    }
-  }
-}
-```
-This is useful when you want an isolated personality/model for a specific thread (see [Multi-agent routing](/concepts/multi-agent)). For filesystem isolation, see [Sandboxing](/gateway/sandboxing).
-
-## Media + limits
-- Optional attachment ingestion via `channels.imessage.includeAttachments`.
-- Media cap via `channels.imessage.mediaMaxMb`.
-
-## Limits
-- Outbound text is chunked to `channels.imessage.textChunkLimit` (default 4000).
-- Optional newline chunking: set `channels.imessage.chunkMode="newline"` to split on blank lines (paragraph boundaries) before length chunking.
-- Media uploads are capped by `channels.imessage.mediaMaxMb` (default 16).
-
-## Addressing / delivery targets
-Prefer `chat_id` for stable routing:
-- `chat_id:123` (preferred)
-- `chat_guid:...`
-- `chat_identifier:...`
-- direct handles: `imessage:+1555` / `sms:+1555` / `user@example.com`
-
-List chats:
-```
-imsg chats --limit 20
-```
-
-## Configuration reference (iMessage)
-Full configuration: [Configuration](/gateway/configuration)
-
-Provider options:
-- `channels.imessage.enabled`: enable/disable channel startup.
-- `channels.imessage.cliPath`: path to `imsg`.
-- `channels.imessage.dbPath`: Messages DB path.
-- `channels.imessage.remoteHost`: SSH host for SCP attachment transfer when `cliPath` points to a remote Mac (e.g., `user@gateway-host`). Auto-detected from SSH wrapper if not set.
-- `channels.imessage.service`: `imessage | sms | auto`.
-- `channels.imessage.region`: SMS region.
-- `channels.imessage.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing).
-- `channels.imessage.allowFrom`: DM allowlist (handles, emails, E.164 numbers, or `chat_id:*`). `open` requires `"*"`. iMessage has no usernames; use handles or chat targets.
-- `channels.imessage.groupPolicy`: `open | allowlist | disabled` (default: allowlist).
-- `channels.imessage.groupAllowFrom`: group sender allowlist.
-- `channels.imessage.historyLimit` / `channels.imessage.accounts.*.historyLimit`: max group messages to include as context (0 disables).
-- `channels.imessage.dmHistoryLimit`: DM history limit in user turns. Per-user overrides: `channels.imessage.dms["<handle>"].historyLimit`.
-- `channels.imessage.groups`: per-group defaults + allowlist (use `"*"` for global defaults).
-- `channels.imessage.includeAttachments`: ingest attachments into context.
-- `channels.imessage.mediaMaxMb`: inbound/outbound media cap (MB).
-- `channels.imessage.textChunkLimit`: outbound chunk size (chars).
-- `channels.imessage.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
-
-Related global options:
-- `agents.list[].groupChat.mentionPatterns` (or `messages.groupChat.mentionPatterns`).
-- `messages.responsePrefix`.
+<CardGroup cols={2}>
+  <Card title="Channels Overview" icon="list" href="/channels">
+    All supported channels.
+  </Card>
+  <Card title="Coming from BlueBubbles" icon="right-left" href="/channels/imessage-from-bluebubbles">
+    Config translation table and step-by-step cutover.
+  </Card>
+  <Card title="Pairing" icon="link" href="/channels/pairing">
+    DM authentication and pairing flow.
+  </Card>
+  <Card title="Reactions" icon="thumbs-up" href="/tools/reactions">
+    Emoji reaction semantics for the `message` tool.
+  </Card>
+  <Card title="Groups" icon="users" href="/channels/groups">
+    Group chat behavior and mention gating.
+  </Card>
+  <Card title="Channel routing" icon="route" href="/channels/channel-routing">
+    Session routing for messages.
+  </Card>
+  <Card title="Configuration reference" icon="sliders" href="/gateway/config-channels#imessage">
+    Full iMessage field reference.
+  </Card>
+  <Card title="RPC adapters" icon="plug" href="/reference/rpc">
+    The line-delimited JSON-RPC stdio protocol OpenClaw speaks to `imsg rpc`.
+  </Card>
+  <Card title="macOS VMs" icon="display" href="/install/macos-vm">
+    Run OpenClaw in a sandboxed macOS VM, local or hosted, when you want iMessage isolated from your main Mac.
+  </Card>
+</CardGroup>

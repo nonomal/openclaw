@@ -1,204 +1,235 @@
 ---
-summary: "Beginner guide: from zero to first message (wizard, auth, channels, pairing)"
+summary: "Get OpenClaw installed and run your first chat in minutes."
 read_when:
-  - First time setup from zero
-  - You want the fastest path from install → onboarding → first message
+  - First-time setup from zero
+  - You want the fastest path to a working chat
+title: "Getting started"
 ---
 
-# Getting Started
+Install OpenClaw, run onboarding, and chat with your AI assistant in about 5
+minutes. By the end you will have a running Gateway and a working chat session.
 
-Goal: go from **zero** → **first working chat** (with sane defaults) as quickly as possible.
+## What you need
 
-Fastest chat: open the Control UI (no channel setup needed). Run `openclaw dashboard`
-and chat in the browser, or open `http://127.0.0.1:18789/` on the gateway host.
-Docs: [Dashboard](/web/dashboard) and [Control UI](/web/control-ui).
+- **Node.js 24.16.0+ on 24.x, or 26.1.0+** (Node 26 is recommended; use 24.24.0+/26.15.1+ for the security fixes)
+- **A chat model.** Sign in with a supported provider during onboarding, enter
+  an API key, or reuse a Claude Code or Codex CLI login. No account? Use a
+  [local model](/gateway/local-models) with Llama, llama.cpp, LM Studio, or
+  Ollama. On a Mac, Apple Foundation Models can help with setup but cannot run
+  agent chat.
 
-Recommended path: use the **CLI onboarding wizard** (`openclaw onboard`). It sets up:
-- model/auth (OAuth recommended)
-- gateway settings
-- channels (WhatsApp/Telegram/Discord/Mattermost (plugin)/...)
-- pairing defaults (secure DMs)
-- workspace bootstrap + skills
-- optional background service
+<Tip>
+Check your Node version with `node --version`.
+**Windows users:** the native Windows Hub app is the easiest desktop path. The
+PowerShell installer and WSL2 Gateway paths are also supported. See [Windows](/platforms/windows).
+Need to install Node? See [Node setup](/install/node).
+</Tip>
 
-If you want the deeper reference pages, jump to: [Wizard](/start/wizard), [Setup](/start/setup), [Pairing](/start/pairing), [Security](/gateway/security).
+## Try it in one command
 
-Sandboxing note: `agents.defaults.sandbox.mode: "non-main"` uses `session.mainKey` (default `"main"`),
-so group/channel sessions are sandboxed. If you want the main agent to always
-run on host, set an explicit per-agent override:
+```bash
+npx openclaw@latest
+```
+
+On a fresh install, review the [security guide](/gateway/security) and choose
+**Quick start**. Pick one agent or a team, then select a detected connection
+or another provider. OpenClaw checks your choice with a real reply.
+
+If asked **Keep OpenClaw running in the background?**, choose **Yes** to install
+the same version under `~/.openclaw` and run the Gateway as a service that
+survives clearing the npx cache. **No** keeps it in this terminal until you
+press **Ctrl+C**. Your settings stay saved either way.
+
+You can skip [memory embeddings](/start/onboarding#memory-embeddings).
+Choose **Custom setup** instead of Quick start for all guided options.
+
+To keep the Gateway running in the background later, install the CLI below and
+run `openclaw gateway install`, then `openclaw gateway start` to wait until it
+is ready. Run `openclaw` for the TUI or
+`openclaw dashboard` to reopen the web UI.
+
+## Quick setup
+
+<Steps>
+  <Step title="Install OpenClaw">
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        curl -fsSL https://openclaw.ai/install.sh | bash
+        ```
+        <img
+  src="/assets/install-script.svg"
+  alt="Install Script Process"
+  className="rounded-lg"
+/>
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        iwr -useb https://openclaw.ai/install.ps1 | iex
+        ```
+      </Tab>
+    </Tabs>
+
+    <Note>
+    Other install methods (Docker, Nix, npm): [Install](/install).
+    </Note>
+
+  </Step>
+  <Step title="Complete onboarding">
+    The installer starts the guided onboarding wizard automatically. Choose
+    **Quick start** to reuse detected AI access and open the dashboard, or
+    **Custom setup** for the full guided flow. Use `openclaw configure` later for
+    more settings. To check or change your model, run `openclaw onboard` again.
+
+    See [Onboarding](/start/onboarding#cli-onboarding) for the full reference.
+
+  </Step>
+  <Step title="Install the Gateway service">
+    Quick start and Custom setup ask **Keep OpenClaw running in the background?**
+    and install the service when you accept, so skip this step in that case. Otherwise, press
+    **Ctrl+C** to stop the foreground Gateway, then install the service and wait
+    for it to be ready:
+
+    ```bash
+    openclaw gateway install
+    openclaw gateway start
+    ```
+
+    This installs a LaunchAgent on macOS, a systemd user unit on Linux and
+    WSL2, or a Scheduled Task on native Windows (with a per-user
+    Startup-folder login item as the fallback if task creation is denied).
+
+    `gateway start` waits until the Gateway is ready. It does not restart a
+    Gateway that is already running.
+
+  </Step>
+  <Step title="Verify the Gateway is running">
+    ```bash
+    openclaw gateway status
+    ```
+
+    You should see the Gateway listening on port 18789.
+
+  </Step>
+  <Step title="Open the dashboard">
+    ```bash
+    openclaw dashboard
+    ```
+
+    This opens the Control UI in your browser. A loaded dashboard confirms the UI is reachable.
+
+  </Step>
+  <Step title="Send your first message">
+    Send a short message in the Control UI chat. A reply from your agent confirms that chat is working.
+
+    Want to chat from your phone instead? The fastest channel to set up is
+    [Telegram](/channels/telegram) (just a bot token). See [Channels](/channels)
+    for all options.
+
+  </Step>
+</Steps>
+
+### Resume interrupted setup
+
+| Where you stopped                                     | What to do next                                                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| You skipped model setup                               | Run `openclaw onboard` and choose a connection.                                                                                         |
+| Your sign-in was saved, but model verification failed | Fix the reported error, then retry verification with the saved connection.                                                              |
+| The Gateway service is installed but still starting   | Run `openclaw gateway status --deep` to check readiness before opening the dashboard.                                                   |
+| The dashboard opened, but your message timed out      | Check the chat history before sending it again. If there’s no reply, run `openclaw models status` and check the provider error in chat. |
+
+<Accordion title="Advanced: mount a custom Control UI build">
+  If you maintain a localized or customized dashboard build, point
+  `gateway.controlUi.root` to a directory that contains your built static
+  assets and `index.html`.
+
+```bash
+mkdir -p "$HOME/.openclaw/control-ui-custom"
+# Copy your built static files into that directory.
+```
+
+Then set:
 
 ```json
 {
-  "routing": {
-    "agents": {
-      "main": {
-        "workspace": "~/.openclaw/workspace",
-        "sandbox": { "mode": "off" }
-      }
+  "gateway": {
+    "controlUi": {
+      "enabled": true,
+      "root": "${HOME}/.openclaw/control-ui-custom"
     }
   }
 }
 ```
 
-## 0) Prereqs
-
-- Node `>=22`
-- `pnpm` (optional; recommended if you build from source)
-- **Recommended:** Brave Search API key for web search. Easiest path:
-  `openclaw configure --section web` (stores `tools.web.search.apiKey`).
-  See [Web tools](/tools/web).
-
-macOS: if you plan to build the apps, install Xcode / CLT. For the CLI + gateway only, Node is enough.
-Windows: use **WSL2** (Ubuntu recommended). WSL2 is strongly recommended; native Windows is untested, more problematic, and has poorer tool compatibility. Install WSL2 first, then run the Linux steps inside WSL. See [Windows (WSL2)](/platforms/windows).
-
-## 1) Install the CLI (recommended)
+Restart the gateway and reopen the dashboard:
 
 ```bash
-curl -fsSL https://openclaw.bot/install.sh | bash
+openclaw gateway restart
+openclaw dashboard
 ```
 
-Installer options (install method, non-interactive, from GitHub): [Install](/install).
+</Accordion>
 
-Windows (PowerShell):
+## Pair your iPhone or iPad
 
-```powershell
-iwr -useb https://openclaw.ai/install.ps1 | iex
-```
+If you opened this guide from the iOS app, complete [Quick setup](#quick-setup)
+on your computer first. Then:
 
-Alternative (global install):
+1. [Set up secure access for your phone](/platforms/ios#quick-start-pair-+-connect).
+   A default Gateway listens only on its own computer, so it cannot create a
+   mobile setup code until your phone has a route to it.
+2. Once the Gateway is running and the Dashboard is connected, open
+   **Settings → Devices**, choose **Connect a device**, then **Create setup code**.
+3. Return to the OpenClaw app on your iPhone or iPad and tap **Scan QR**.
+
+## If setup does not work
+
+Run:
 
 ```bash
-npm install -g openclaw@latest
+openclaw triage --non-interactive
 ```
 
-```bash
-pnpm add -g openclaw@latest
-```
+It saves a sanitized summary of read-only checks and shows the next step without starting an agent. It omits secrets, tokens, raw chats, and raw logs.
 
-## 2) Run the onboarding wizard (and install the service)
+In an interactive terminal, [`openclaw triage`](/cli/triage) can start a coding agent without asking. The agent uses your account to attempt repairs.
 
-```bash
-openclaw onboard --install-daemon
-```
+To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
 
-What you’ll choose:
-- **Local vs Remote** gateway
-- **Auth**: OpenAI Code (Codex) subscription (OAuth) or API keys. For Anthropic we recommend an API key; `claude setup-token` is also supported.
-- **Providers**: WhatsApp QR login, Telegram/Discord bot tokens, Mattermost plugin tokens, etc.
-- **Daemon**: background install (launchd/systemd; WSL2 uses systemd)
-  - **Runtime**: Node (recommended; required for WhatsApp/Telegram). Bun is **not recommended**.
-- **Gateway token**: the wizard generates one by default (even on loopback) and stores it in `gateway.auth.token`.
+## What to do next
 
-Wizard doc: [Wizard](/start/wizard)
+<Columns>
+  <Card title="Connect a channel" href="/channels" icon="message-square">
+    Discord, Feishu, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more.
+  </Card>
+  <Card title="Pairing and safety" href="/channels/pairing" icon="shield">
+    Control who can message your agent.
+  </Card>
+  <Card title="Configure the Gateway" href="/gateway/configuration" icon="settings">
+    Models, tools, sandbox, and advanced settings.
+  </Card>
+  <Card title="Browse tools" href="/tools" icon="wrench">
+    Browser, exec, web search, skills, and plugins.
+  </Card>
+</Columns>
 
-### Auth: where it lives (important)
+<Accordion title="Advanced: environment variables">
+  If you run OpenClaw as a service account or want custom paths:
 
-- **Recommended Anthropic path:** set an API key (wizard can store it for service use). `claude setup-token` is also supported if you want to reuse Claude Code credentials.
+- `OPENCLAW_HOME` — home directory for internal path resolution
+- `OPENCLAW_STATE_DIR` — override the state directory
+- `OPENCLAW_CONFIG_PATH` — override the config file path
 
-- OAuth credentials (legacy import): `~/.openclaw/credentials/oauth.json`
-- Auth profiles (OAuth + API keys): `~/.openclaw/agents/<agentId>/agent/auth-profiles.json`
+Full reference: [Environment variables](/help/environment).
+</Accordion>
 
-Headless/server tip: do OAuth on a normal machine first, then copy `oauth.json` to the gateway host.
+## Related
 
-## 3) Start the Gateway
-
-If you installed the service during onboarding, the Gateway should already be running:
-
-```bash
-openclaw gateway status
-```
-
-Manual run (foreground):
-
-```bash
-openclaw gateway --port 18789 --verbose
-```
-
-Dashboard (local loopback): `http://127.0.0.1:18789/`
-If a token is configured, paste it into the Control UI settings (stored as `connect.params.auth.token`).
-
-⚠️ **Bun warning (WhatsApp + Telegram):** Bun has known issues with these
-channels. If you use WhatsApp or Telegram, run the Gateway with **Node**.
-
-## 3.5) Quick verify (2 min)
-
-```bash
-openclaw status
-openclaw health
-openclaw security audit --deep
-```
-
-## 4) Pair + connect your first chat surface
-
-### WhatsApp (QR login)
-
-```bash
-openclaw channels login
-```
-
-Scan via WhatsApp → Settings → Linked Devices.
-
-WhatsApp doc: [WhatsApp](/channels/whatsapp)
-
-### Telegram / Discord / others
-
-The wizard can write tokens/config for you. If you prefer manual config, start with:
-- Telegram: [Telegram](/channels/telegram)
-- Discord: [Discord](/channels/discord)
-- Mattermost (plugin): [Mattermost](/channels/mattermost)
-
-**Telegram DM tip:** your first DM returns a pairing code. Approve it (see next step) or the bot won’t respond.
-
-## 5) DM safety (pairing approvals)
-
-Default posture: unknown DMs get a short code and messages are not processed until approved.
-If your first DM gets no reply, approve the pairing:
-
-```bash
-openclaw pairing list whatsapp
-openclaw pairing approve whatsapp <code>
-```
-
-Pairing doc: [Pairing](/start/pairing)
-
-## From source (development)
-
-If you’re hacking on OpenClaw itself, run from source:
-
-```bash
-git clone https://github.com/openclaw/openclaw.git
-cd openclaw
-pnpm install
-pnpm ui:build # auto-installs UI deps on first run
-pnpm build
-openclaw onboard --install-daemon
-```
-
-If you don’t have a global install yet, run the onboarding step via `pnpm openclaw ...` from the repo.
-`pnpm build` also bundles A2UI assets; if you need to run just that step, use `pnpm canvas:a2ui:bundle`.
-
-Gateway (from this repo):
-
-```bash
-node openclaw.mjs gateway --port 18789 --verbose
-```
-
-## 7) Verify end-to-end
-
-In a new terminal, send a test message:
-
-```bash
-openclaw message send --target +15555550123 --message "Hello from OpenClaw"
-```
-
-If `openclaw health` shows “no auth configured”, go back to the wizard and set OAuth/key auth — the agent won’t be able to respond without it.
-
-Tip: `openclaw status --all` is the best pasteable, read-only debug report.
-Health probes: `openclaw health` (or `openclaw status --deep`) asks the running gateway for a health snapshot.
-
-## Next steps (optional, but great)
-
-- macOS menu bar app + voice wake: [macOS app](/platforms/macos)
-- iOS/Android nodes (Canvas/camera/voice): [Nodes](/nodes)
-- Remote access (SSH tunnel / Tailscale Serve): [Remote access](/gateway/remote) and [Tailscale](/gateway/tailscale)
-- Always-on / VPN setups: [Remote access](/gateway/remote), [exe.dev](/platforms/exe-dev), [Hetzner](/platforms/hetzner), [macOS remote](/platforms/mac/remote)
+- [Install overview](/install)
+- [Channels overview](/channels)
+- [Setup](/start/setup)
+- [Personal assistant setup](/start/openclaw) - end-to-end guide to a dedicated number that behaves like an always-on assistant
+- [Agents and Templates](/concepts/agents-and-templates) - when to give a job its own agent and how to share that agent as a Template
+- [Triage](/cli/triage)
+- [Troubleshooting](/help/troubleshooting)
+- [Get support](/help/support) - official OpenClaw support and reporting routes

@@ -1,62 +1,95 @@
 ---
-summary: "PeekabooBridge integration for macOS UI automation"
+summary: "Let the peekaboo CLI automate your Mac through OpenClaw.app's permissions"
 read_when:
   - Hosting PeekabooBridge in OpenClaw.app
-  - Integrating Peekaboo via Swift Package Manager
-  - Changing PeekabooBridge protocol/paths
+  - Authorizing the peekaboo CLI through the macOS app
+title: "Peekaboo bridge"
 ---
-# Peekaboo Bridge (macOS UI automation)
 
-OpenClaw can host **PeekabooBridge** as a local, permission‑aware UI automation
-broker. This lets the `peekaboo` CLI drive UI automation while reusing the
-macOS app’s TCC permissions.
+OpenClaw.app can host **PeekabooBridge**, so the `peekaboo` CLI can automate your Mac with the
+permissions you already gave OpenClaw. Install the CLI from [peekaboo.sh](https://peekaboo.sh/).
 
-## What this is (and isn’t)
+## Relationship to other desktop-control paths
 
-- **Host**: OpenClaw.app can act as a PeekabooBridge host.
-- **Client**: use the `peekaboo` CLI (no separate `openclaw ui ...` surface).
-- **UI**: visual overlays stay in Peekaboo.app; OpenClaw is a thin broker host.
+| Path                                                 | Use it when                                                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| PeekabooBridge                                       | You want the `peekaboo` CLI for screenshots, clicks, menus, dialogs, Dock, and windows         |
+| [Computer use](/nodes/computer-use) (`computer.act`) | The agent should see and control the desktop with any vision model. It does not use the bridge |
+| [Codex Computer Use](/plugins/codex-computer-use)    | A Codex-mode agent should use Codex's own plugin                                               |
+| `cua-driver mcp`                                     | You want TryCua's driver as a normal MCP server in any OpenClaw runtime                        |
 
 ## Enable the bridge
 
-In the macOS app:
-- Settings → **Enable Peekaboo Bridge**
+In the macOS app, open **Dashboard → Settings → This Mac → Capabilities** and enable **Peekaboo Bridge**. **Computer Control** must also be on. To use Peekaboo without Computer Control, run Peekaboo's own Mac app instead.
 
-When enabled, OpenClaw starts a local UNIX socket server. If disabled, the host
-is stopped and `peekaboo` will fall back to other available hosts.
+The socket is in `~/Library/Application Support/OpenClaw/`. If the bridge is off, `peekaboo` uses another available host.
+
+For a one-off unattended run, start the app with `--attach-only --background-only`. It does not open windows by itself and does not read the Keychain items that the app's Gateway windows use.
+
+## Managed elevation host
+
+The elevation host keeps the bridge and Mac node running unattended on a managed Mac. It is not a public download. Install it only from an archive that an authorized OpenClaw Foundation release operator gives you, together with the installer and receipt SHA-256 digests.
+
+Before you start:
+
+- Copy the complete set to the Mac: archive, receipt, installer, and both checksum files.
+- The Mac must already be paired and use a direct remote Gateway with a token or password.
+
+```bash
+cd /path/to/elevation-artifact-set
+export PREFIX="OpenClaw-<full-openclaw-sha>-Peekaboo-<full-peekaboo-sha>-stable"
+export INSTALLER_SHA256="<authenticated-installer-sha256>"
+export RECEIPT_SHA256="<authenticated-receipt-sha256>"
+[[ "$(shasum -a 256 "$PREFIX-installer.sh" | awk '{print $1}')" == "$INSTALLER_SHA256" ]] || exit 1
+shasum -a 256 -c "$PREFIX.zip.sha256"
+shasum -a 256 -c "$PREFIX-installer.sh.sha256"
+./"$PREFIX-installer.sh" verify \
+  --archive "$PREFIX.zip" \
+  --receipt "$PREFIX.json" \
+  --receipt-sha256 "$RECEIPT_SHA256"
+./"$PREFIX-installer.sh" migration-plan \
+  --migrate-launch-agent "$HOME/Library/LaunchAgents/ai.openclaw.node.plist"
+./"$PREFIX-installer.sh" install \
+  --archive "$PREFIX.zip" \
+  --receipt "$PREFIX.json" \
+  --receipt-sha256 "$RECEIPT_SHA256" \
+  --migrate-launch-agent "$HOME/Library/LaunchAgents/ai.openclaw.node.plist"
+./"$PREFIX-installer.sh" status --state-dir "<existing-state-dir>"
+```
+
+- `verify` checks the archive, signature, and notarization.
+- `migration-plan` checks the Mac without changing anything. If the old app runs in background mode without a LaunchAgent, use `--adopt-running-app` instead of `--migrate-launch-agent`, and pass its state and config paths if they are not the defaults.
+- `install` replaces the app and restores the previous one if the new one cannot start or reconnect to the Gateway. It refuses to run alongside **Launch at login**.
+- `status` also reports missing Screen Recording, Accessibility, or Event Synthesizing. Grant these yourself; the host never opens System Settings.
+- `recover` restores the previous app after a failed or unwanted install.
+
+The installed host has no automatic windows, updates, approval prompts, Quick Chat shortcut, voice, or cookie sync.
 
 ## Client discovery order
 
-Peekaboo clients typically try hosts in this order:
+Peekaboo clients usually try Peekaboo.app, then Claude.app, then OpenClaw.app.
 
-1. Peekaboo.app (full UX)
-2. Claude.app (if installed)
-3. OpenClaw.app (thin broker)
-
-Use `peekaboo bridge status --verbose` to see which host is active and which
-socket path is in use. You can override with:
+Use `peekaboo bridge status --verbose` to see which host is active and which socket path is in use. Override with:
 
 ```bash
 export PEEKABOO_BRIDGE_SOCKET=/path/to/bridge.sock
 ```
 
-## Security & permissions
+## Security and permissions
 
-- The bridge validates **caller code signatures**; an allowlist of TeamIDs is
-  enforced (Peekaboo host TeamID + OpenClaw app TeamID).
-- Requests time out after ~10 seconds.
-- If required permissions are missing, the bridge returns a clear error message
-  rather than launching System Settings.
-
-## Snapshot behavior (automation)
-
-Snapshots are stored in memory and expire automatically after a short window.
-If you need longer retention, re‑capture from the client.
+- The bridge accepts only the official signed Peekaboo CLI.
+- Grant Accessibility to OpenClaw.app, not to a generic `node`: any package that `node` starts would inherit it. See [macOS permissions](/platforms/mac/permissions#accessibility-grants-for-node-and-cli-runtimes).
+- Requests time out after 10 seconds. If a permission is missing, the bridge returns an error and does not open System Settings.
+- Snapshots stay in memory for 10 minutes, up to 50.
 
 ## Troubleshooting
 
-- If `peekaboo` reports “bridge client is not authorized”, ensure the client is
-  properly signed or run the host with `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1`
-  in **debug** mode only.
-- If no hosts are found, open one of the host apps (Peekaboo.app or OpenClaw.app)
-  and confirm permissions are granted.
+- **Crashes or missing fixes:** update OpenClaw.app. Updating only the `peekaboo` CLI does not update the bridge.
+- **"bridge client is not authorized":** install the official signed CLI. For development only, a debug build of the host accepts unsigned clients with `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1`.
+- **No hosts found:** open Peekaboo.app or OpenClaw.app, then check its permissions.
+
+## Related
+
+- [macOS app](/platforms/macos)
+- [macOS permissions](/platforms/mac/permissions)
+- [Codex Computer Use](/plugins/codex-computer-use)

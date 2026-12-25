@@ -1,19 +1,20 @@
-import type { OpenClawConfig } from "../../config/config.js";
+import {
+  findNormalizedProviderKey,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import type { AuthProfileConfig } from "../../config/types.js";
-import { normalizeProviderId } from "../model-selection.js";
-import { listProfilesForProvider } from "./profiles.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveAuthProfileMetadata } from "./identity.js";
+import { dedupeProfileIds, listProfilesForProvider } from "./profile-list.js";
 import type { AuthProfileIdRepairResult, AuthProfileStore } from "./types.js";
 
 function getProfileSuffix(profileId: string): string {
   const idx = profileId.indexOf(":");
-  if (idx < 0) return "";
-  return profileId.slice(idx + 1);
+  return idx < 0 ? "" : profileId.slice(idx + 1);
 }
 
 function isEmailLike(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  return trimmed.includes("@") && trimmed.includes(".");
+  return value.includes("@") && value.includes(".");
 }
 
 export function suggestOAuthProfileIdForLegacyDefault(params: {
@@ -24,7 +25,9 @@ export function suggestOAuthProfileIdForLegacyDefault(params: {
 }): string | null {
   const providerKey = normalizeProviderId(params.provider);
   const legacySuffix = getProfileSuffix(params.legacyProfileId);
-  if (legacySuffix !== "default") return null;
+  if (legacySuffix !== "default") {
+    return null;
+  }
 
   const legacyCfg = params.cfg?.auth?.profiles?.[params.legacyProfileId];
   if (
@@ -36,31 +39,40 @@ export function suggestOAuthProfileIdForLegacyDefault(params: {
   }
 
   const oauthProfiles = listProfilesForProvider(params.store, providerKey).filter(
-    (id) => params.store.profiles[id]?.type === "oauth",
+    (id) =>
+      params.store.profiles[id]?.type === "oauth" && !params.store.profiles[id]?.setup?.replacement,
   );
-  if (oauthProfiles.length === 0) return null;
+  if (oauthProfiles.length === 0) {
+    return null;
+  }
 
   const configuredEmail = legacyCfg?.email?.trim();
   if (configuredEmail) {
     const byEmail = oauthProfiles.find((id) => {
-      const cred = params.store.profiles[id];
-      if (!cred || cred.type !== "oauth") return false;
-      const email = (cred.email as string | undefined)?.trim();
+      const email = resolveAuthProfileMetadata({
+        cfg: params.cfg,
+        store: params.store,
+        profileId: id,
+      }).email;
       return email === configuredEmail || id === `${providerKey}:${configuredEmail}`;
     });
-    if (byEmail) return byEmail;
+    if (byEmail) {
+      return byEmail;
+    }
   }
 
   const lastGood = params.store.lastGood?.[providerKey] ?? params.store.lastGood?.[params.provider];
-  if (lastGood && oauthProfiles.includes(lastGood)) return lastGood;
+  if (lastGood && oauthProfiles.includes(lastGood)) {
+    return lastGood;
+  }
 
   const nonLegacy = oauthProfiles.filter((id) => id !== params.legacyProfileId);
-  if (nonLegacy.length === 1) return nonLegacy[0] ?? null;
+  if (nonLegacy.length === 1) {
+    return nonLegacy[0] ?? null;
+  }
 
   const emailLike = nonLegacy.filter((id) => isEmailLike(getProfileSuffix(id)));
-  if (emailLike.length === 1) return emailLike[0] ?? null;
-
-  return null;
+  return emailLike.length === 1 ? (emailLike[0] ?? null) : null;
 }
 
 export function repairOAuthProfileIdMismatch(params: {
@@ -72,13 +84,11 @@ export function repairOAuthProfileIdMismatch(params: {
   const legacyProfileId =
     params.legacyProfileId ?? `${normalizeProviderId(params.provider)}:default`;
   const legacyCfg = params.cfg.auth?.profiles?.[legacyProfileId];
-  if (!legacyCfg) {
-    return { config: params.cfg, changes: [], migrated: false };
-  }
-  if (legacyCfg.mode !== "oauth") {
-    return { config: params.cfg, changes: [], migrated: false };
-  }
-  if (normalizeProviderId(legacyCfg.provider) !== normalizeProviderId(params.provider)) {
+  if (
+    !legacyCfg ||
+    legacyCfg.mode !== "oauth" ||
+    normalizeProviderId(legacyCfg.provider) !== normalizeProviderId(params.provider)
+  ) {
     return { config: params.cfg, changes: [], migrated: false };
   }
 
@@ -92,34 +102,43 @@ export function repairOAuthProfileIdMismatch(params: {
     return { config: params.cfg, changes: [], migrated: false };
   }
 
-  const toCred = params.store.profiles[toProfileId];
-  const toEmail =
-    toCred?.type === "oauth" ? (toCred.email as string | undefined)?.trim() : undefined;
+  if (params.cfg.auth?.profiles?.[toProfileId]) {
+    return { config: params.cfg, changes: [], migrated: false };
+  }
 
-  const nextProfiles = {
-    ...(params.cfg.auth?.profiles as Record<string, AuthProfileConfig> | undefined),
-  } as Record<string, AuthProfileConfig>;
+  const { email: toEmail, displayName: toDisplayName } = resolveAuthProfileMetadata({
+    cfg: params.cfg,
+    store: params.store,
+    profileId: toProfileId,
+  });
+  const { email: _legacyEmail, displayName: _legacyDisplayName, ...legacyCfgRest } = legacyCfg;
+
+  const nextProfiles: Record<string, AuthProfileConfig> = { ...params.cfg.auth?.profiles };
   delete nextProfiles[legacyProfileId];
   nextProfiles[toProfileId] = {
-    ...legacyCfg,
+    ...legacyCfgRest,
+    ...(toDisplayName ? { displayName: toDisplayName } : {}),
     ...(toEmail ? { email: toEmail } : {}),
   };
 
   const providerKey = normalizeProviderId(params.provider);
   const nextOrder = (() => {
     const order = params.cfg.auth?.order;
-    if (!order) return undefined;
-    const resolvedKey = Object.keys(order).find((key) => normalizeProviderId(key) === providerKey);
-    if (!resolvedKey) return order;
+    if (!order) {
+      return undefined;
+    }
+    const resolvedKey = findNormalizedProviderKey(order, providerKey);
+    if (!resolvedKey) {
+      return order;
+    }
     const existing = order[resolvedKey];
-    if (!Array.isArray(existing)) return order;
+    if (!Array.isArray(existing)) {
+      return order;
+    }
     const replaced = existing
       .map((id) => (id === legacyProfileId ? toProfileId : id))
       .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
-    const deduped: string[] = [];
-    for (const entry of replaced) {
-      if (!deduped.includes(entry)) deduped.push(entry);
-    }
+    const deduped = dedupeProfileIds(replaced);
     return { ...order, [resolvedKey]: deduped };
   })();
 
@@ -138,7 +157,5 @@ export function repairOAuthProfileIdMismatch(params: {
     config: nextCfg,
     changes,
     migrated: true,
-    fromProfileId: legacyProfileId,
-    toProfileId,
   };
 }

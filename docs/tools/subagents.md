@@ -1,137 +1,75 @@
 ---
-summary: "Sub-agents: spawning isolated agent runs that announce results back to the requester chat"
+summary: "Delegate work to sub-agents, watch their progress, and find the right reference page"
 read_when:
-  - You want background/parallel work via the agent
+  - You want background or parallel work via the agent
   - You are changing sessions_spawn or sub-agent tool policy
+  - You are implementing or troubleshooting thread-bound subagent sessions
+  - You are looking for the sub-agent page that matches your task
+title: "Sub-agents"
+sidebarTitle: "Sub-agents"
 ---
 
-# Sub-agents
+Your agent can ask other agents to work on separate parts of a task and bring their answers back to your chat. These helpers are called **sub-agents**.
 
-Sub-agents are background agent runs spawned from an existing agent run. They run in their own session (`agent:<agentId>:subagent:<uuid>`) and, when finished, **announce** their result back to the requester chat channel.
+## Delegate a task
 
-## Slash command
+Give your agent the material it needs and ask for a specific result. For example, paste two proposals into a chat and ask:
 
-Use `/subagents` to inspect or control sub-agent runs for the **current session**:
-- `/subagents list`
-- `/subagents stop <id|#|all>`
-- `/subagents log <id|#> [limit] [tools]`
-- `/subagents info <id|#>`
-- `/subagents send <id|#> <message>`
+> Ask one sub-agent to compare prices and another to check deadlines. Wait for both, then recommend one proposal and explain the tradeoff.
 
-`/subagents info` shows run metadata (status, timestamps, session id, transcript path, cleanup).
+If your agent has permission to start sub-agents, it can split the work. Each helper needs access to the relevant information and uses additional model tokens. If your agent can’t delegate, ask it to do the comparison itself.
 
-Primary goals:
-- Parallelize “research / long task / slow tool” work without blocking the main run.
-- Keep sub-agents isolated by default (session separation + optional sandboxing).
-- Keep the tool surface hard to misuse: sub-agents do **not** get session tools by default.
-- Avoid nested fan-out: sub-agents cannot spawn sub-agents.
+In the original chat, open **Panels** → **Subagents** in the OpenClaw App UI. Select a working or finished helper to read its progress. In chat, you can also use `/subagents list` where commands are available.
 
-Cost note: each sub-agent has its **own** context and token usage. For heavy or repetitive
-tasks, set a cheaper model for sub-agents and keep your main agent on a higher-quality model.
-You can configure this via `agents.defaults.subagents.model` or per-agent overrides.
+A finished helper has stopped working. Your agent may still be waiting for another result or preparing the recommendation. Look for the combined answer in the original chat. If it’s missing, ask your agent which results it received before starting over.
 
-## Tool
+## How sub-agents run
 
-Use `sessions_spawn`:
-- Starts a sub-agent run (`deliver: false`, global lane: `subagent`)
-- Then runs an announce step and posts the announce reply to the requester chat channel
-- Default model: inherits the caller unless you set `agents.defaults.subagents.model` (or per-agent `agents.list[].subagents.model`); an explicit `sessions_spawn.model` still wins.
+Each sub-agent runs in its own session. By default it starts without your chat history, cannot send messages to your channels, and reports its result back to your agent for review.
 
-Tool params:
-- `task` (required)
-- `label?` (optional)
-- `agentId?` (optional; spawn under another agent id if allowed)
-- `model?` (optional; overrides the sub-agent model; invalid values are skipped and the sub-agent runs on the default model with a warning in the tool result)
-- `thinking?` (optional; overrides thinking level for the sub-agent run)
-- `runTimeoutSeconds?` (default `0`; when set, the sub-agent run is aborted after N seconds)
-- `cleanup?` (`delete|keep`, default `keep`)
+Use sub-agents for work that can run in parallel or would keep your agent busy for a long time. For a separate session that you want to return to and steer yourself, ask for one explicitly. Your agent then creates a visible session (`visible: true`), which behaves like any other session in the sidebar.
 
-Allowlist:
-- `agents.list[].subagents.allowAgents`: list of agent ids that can be targeted via `agentId` (`["*"]` to allow any). Default: only the requester agent.
+<Note>
+Each sub-agent uses its own context and tokens. To lower cost, set a cheaper
+model with `agents.defaults.subagents.model` or a per-agent override, and keep
+your main agent on a stronger one.
+</Note>
 
-Discovery:
-- Use `agents_list` to see which agent ids are currently allowed for `sessions_spawn`.
+### Watch progress
 
-Auto-archive:
-- Sub-agent sessions are automatically archived after `agents.defaults.subagents.archiveAfterMinutes` (default: 60).
-- Archive uses `sessions.delete` and renames the transcript to `*.deleted.<timestamp>` (same folder).
-- `cleanup: "delete"` archives immediately after announce (still keeps the transcript via rename).
-- Auto-archive is best-effort; pending timers are lost if the gateway restarts.
-- `runTimeoutSeconds` does **not** auto-archive; it only stops the run. The session remains until auto-archive.
+**Panels** → **Subagents** in the parent chat lists working and finished helpers. Select one to read its transcript beside the parent chat. The transcript is view-only, with **Stop** when you may stop the run. **Back to Subagents** returns to the list. The list first shows up to 100 working and ten finished helpers; use **Show more working agents** or **Show more finished agents** for the rest.
 
-## Authentication
+## Pages
 
-Sub-agent auth is resolved by **agent id**, not by session type:
-- The sub-agent session key is `agent:<agentId>:subagent:<uuid>`.
-- The auth store is loaded from that agent’s `agentDir`.
-- The main agent’s auth profiles are merged in as a **fallback**; agent profiles override main profiles on conflicts.
+| Page                                                                         | Read it when                                                                            |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Sub-agent slash command](/tools/subagents/slash-command)                    | You want to inspect a run from chat, or need the completion-delivery rules.             |
+| [Sub-agent tool reference](/tools/subagents/tool-reference)                  | You are calling `sessions_spawn`, `sessions_yield`, or `subagents` and need parameters. |
+| [Thread-bound sub-agent sessions](/tools/subagents/thread-bound-sessions)    | You are binding a sub-agent to a channel thread, or need allowlist and archive rules.   |
+| [Nested sub-agents and authentication](/tools/subagents/nesting)             | You are building an orchestrator and need depth caps, the announce chain, or auth.      |
+| [Sub-agent announce](/tools/subagents/announce)                              | You are debugging how a child result reaches the requester.                             |
+| [Sub-agent tool policy](/tools/subagents/tool-policy)                        | You need the tools a sub-agent always loses, or want to narrow them further.            |
+| [Sub-agent concurrency, recovery, and stopping](/tools/subagents/operations) | You are tuning concurrency, recovering after a restart, or stopping a child tree.       |
 
-Note: the merge is additive, so main profiles are always available as fallbacks. Fully isolated auth per agent is not supported yet.
+## Section links
 
-## Announce
+Links to the earlier single-page version land here.
 
-Sub-agents report back via an announce step:
-- The announce step runs inside the sub-agent session (not the requester session).
-- If the sub-agent replies exactly `ANNOUNCE_SKIP`, nothing is posted.
-- Otherwise the announce reply is posted to the requester chat channel via a follow-up `agent` call (`deliver=true`).
-- Announce replies preserve thread/topic routing when available (Slack threads, Telegram topics, Matrix threads).
-- Announce messages are normalized to a stable template:
-  - `Status:` derived from the run outcome (`success`, `error`, `timeout`, or `unknown`).
-  - `Result:` the summary content from the announce step (or `(not available)` if missing).
-  - `Notes:` error details and other useful context.
-- `Status` is not inferred from model output; it comes from runtime outcome signals.
+- <a id="slash-command" />[Slash command](/tools/subagents/slash-command#slash-command), <a id="thread-binding-controls" />[Thread binding controls](/tools/subagents/slash-command#thread-binding-controls), <a id="spawn-behavior" />[Spawn behavior](/tools/subagents/slash-command#spawn-behavior), <a id="non-blocking-push-based-completion" />[Non-blocking, push-based completion](/tools/subagents/slash-command#non-blocking-push-based-completion), <a id="completion-delivery" />[Completion delivery](/tools/subagents/slash-command#completion-delivery), <a id="completion-handoff-metadata" />[Completion handoff metadata](/tools/subagents/slash-command#completion-handoff-metadata), <a id="modes-and-acp-runtime" />[Modes and ACP runtime](/tools/subagents/slash-command#modes-and-acp-runtime)
+- <a id="context-modes" />[Context modes](/tools/subagents/tool-reference#context-modes), <a id="tool%3A-sessions_spawn" /><a id="tool-sessions_spawn" />[Tool: `sessions_spawn`](/tools/subagents/tool-reference#tool-sessions_spawn), <a id="delegation-prompt-mode" />[Delegation prompt mode](/tools/subagents/tool-reference#delegation-prompt-mode), <a id="tool-parameters" />[Tool parameters](/tools/subagents/tool-reference#tool-parameters), <a id="task-names-and-targeting" />[Task names and targeting](/tools/subagents/tool-reference#task-names-and-targeting), <a id="tool%3A-sessions_yield" /><a id="tool-sessions_yield" />[Tool: `sessions_yield`](/tools/subagents/tool-reference#tool-sessions_yield), <a id="tool%3A-subagents" /><a id="tool-subagents" />[Tool: `subagents`](/tools/subagents/tool-reference#tool-subagents)
+- <a id="param-task" /><a id="param-task-name" /><a id="param-label" /><a id="param-agent-id" /><a id="param-cwd" /><a id="param-runtime" /><a id="param-resume-session-id" /><a id="param-stream-to" /><a id="param-model" /><a id="param-run-timeout-seconds" /><a id="param-thinking" /><a id="param-thread" /><a id="param-mode" /><a id="param-cleanup" /><a id="param-expects-completion-message" /><a id="param-sandbox" /><a id="param-context" /><a id="param-project-id" /><a id="param-project-git-url" /><a id="param-visible" /><a id="param-group" /><a id="param-worktree" /><a id="param-worktree-name" /><a id="param-worktree-base-ref" />[`sessions_spawn` parameters](/tools/subagents/tool-reference#tool-parameters)
+- <a id="thread-bound-sessions" />[Thread-bound sessions](/tools/subagents/thread-bound-sessions#thread-bound-sessions), <a id="thread-supporting-channels" />[Thread supporting channels](/tools/subagents/thread-bound-sessions#thread-supporting-channels), <a id="quick-flow" />[Quick flow](/tools/subagents/thread-bound-sessions#quick-flow), <a id="spawn" />[Spawn](/tools/subagents/thread-bound-sessions#spawn), <a id="bind" />[Bind](/tools/subagents/thread-bound-sessions#bind), <a id="route-follow-ups" />[Route follow-ups](/tools/subagents/thread-bound-sessions#route-follow-ups), <a id="inspect-timeouts" />[Inspect timeouts](/tools/subagents/thread-bound-sessions#inspect-timeouts), <a id="detach" />[Detach](/tools/subagents/thread-bound-sessions#detach), <a id="manual-controls" />[Manual controls](/tools/subagents/thread-bound-sessions#manual-controls), <a id="config-switches" />[Config switches](/tools/subagents/thread-bound-sessions#config-switches), <a id="allowlist" />[Allowlist](/tools/subagents/thread-bound-sessions#allowlist), <a id="discovery" />[Discovery](/tools/subagents/thread-bound-sessions#discovery), <a id="auto-archive" />[Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive)
+- <a id="param-agents-entries-subagents-allow-agents" /><a id="param-agents-defaults-subagents-allow-agents" /><a id="param-agents-defaults-subagents-require-agent-id" /><a id="param-agents-defaults-subagents-announce-timeout-ms" />[`subagents.*` allowlist and timeout keys](/tools/subagents/thread-bound-sessions#allowlist)
+- <a id="nested-sub-agents" />[Nested sub-agents](/tools/subagents/nesting#nested-sub-agents), <a id="depth-levels" />[Depth levels](/tools/subagents/nesting#depth-levels), <a id="announce-chain" />[Announce chain](/tools/subagents/nesting#announce-chain), <a id="tool-policy-by-depth" />[Tool policy by depth](/tools/subagents/nesting#tool-policy-by-depth), <a id="per-agent-spawn-limit" />[Per-agent spawn limit](/tools/subagents/nesting#per-agent-spawn-limit), <a id="reset-a-conversation" />[Reset a conversation](/tools/subagents/nesting#reset-a-conversation), <a id="cascade-stop" />[Cascade stop](/tools/subagents/nesting#cascade-stop), <a id="authentication" />[Authentication](/tools/subagents/nesting#authentication)
+- <a id="announce" />[Announce](/tools/subagents/announce#announce), <a id="announce-context" />[Announce context](/tools/subagents/announce#announce-context), <a id="stats-line" />[Stats line](/tools/subagents/announce#stats-line), <a id="why-prefer-sessions_history" />[Why prefer `sessions_history`](/tools/subagents/announce#why-prefer-sessions_history)
+- <a id="tool-policy" />[Tool policy](/tools/subagents/tool-policy#tool-policy), <a id="override-via-config" />[Override via config](/tools/subagents/tool-policy#override-via-config)
+- <a id="concurrency" />[Concurrency](/tools/subagents/operations#concurrency), <a id="liveness-and-recovery" />[Liveness and recovery](/tools/subagents/operations#liveness-and-recovery), <a id="stopping" />[Stopping](/tools/subagents/operations#stopping), <a id="limitations" />[Limitations](/tools/subagents/operations#limitations)
 
-Announce payloads include a stats line at the end (even when wrapped):
-- Runtime (e.g., `runtime 5m12s`)
-- Token usage (input/output/total)
-- Estimated cost when model pricing is configured (`models.providers.*.models[].cost`)
-- `sessionKey`, `sessionId`, and transcript path (so the main agent can fetch history via `sessions_history` or inspect the file on disk)
+## Related
 
-## Tool Policy (sub-agent tools)
-
-By default, sub-agents get **all tools except session tools**:
-- `sessions_list`
-- `sessions_history`
-- `sessions_send`
-- `sessions_spawn`
-
-Override via config:
-
-```json5
-{
-  agents: {
-    defaults: {
-      subagents: {
-        maxConcurrent: 1
-      }
-    }
-  },
-  tools: {
-    subagents: {
-      tools: {
-        // deny wins
-        deny: ["gateway", "cron"],
-        // if allow is set, it becomes allow-only (deny still wins)
-        // allow: ["read", "exec", "process"]
-      }
-    }
-  }
-}
-```
-
-## Concurrency
-
-Sub-agents use a dedicated in-process queue lane:
-- Lane name: `subagent`
-- Concurrency: `agents.defaults.subagents.maxConcurrent` (default `8`)
-
-## Stopping
-
-- Sending `/stop` in the requester chat aborts the requester session and stops any active sub-agent runs spawned from it.
-
-## Limitations
-
-- Sub-agent announce is **best-effort**. If the gateway restarts, pending “announce back” work is lost.
-- Sub-agents still share the same gateway process resources; treat `maxConcurrent` as a safety valve.
-- `sessions_spawn` is always non-blocking: it returns `{ status: "accepted", runId, childSessionKey }` immediately.
-- Sub-agent context only injects `AGENTS.md` + `TOOLS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`, or `BOOTSTRAP.md`).
+- [Session tools and state changes](/concepts/session-tool)
+- [ACP agents](/tools/acp-agents)
+- [Agent send](/tools/agent-send)
+- [Multi-agent sandbox tools](/tools/multi-agent-sandbox-tools)
+- [Parallel specialist lanes](/concepts/parallel-specialist-lanes) — role-scoped lanes for a single job
+- [Steer](/tools/steer) — redirect a running agent mid-task

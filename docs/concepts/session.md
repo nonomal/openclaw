@@ -1,152 +1,304 @@
 ---
-summary: "Session management rules, keys, and persistence for chats"
+doc-schema-version: 1
+summary: "How conversations map to sessions, when they reset, and how long they are kept"
 read_when:
-  - Modifying session handling or storage
+  - You want to understand session routing and isolation
+  - You want to configure DM scope for multi-user setups
+  - You are debugging daily or idle session resets
+title: "Session management"
 ---
-# Session Management
 
-OpenClaw treats **one direct-chat session per agent** as primary. Direct chats collapse to `agent:<agentId>:<mainKey>` (default `main`), while group/channel chats get their own keys. `session.mainKey` is honored.
+A **session** is one conversation with its own history. OpenClaw picks the session for
+each message from where the message came from. The Gateway stores all sessions, so
+every client shows the same ones.
 
-Use `session.dmScope` to control how **direct messages** are grouped:
-- `main` (default): all DMs share the main session for continuity.
-- `per-peer`: isolate by sender id across channels.
-- `per-channel-peer`: isolate by channel + sender (recommended for multi-user inboxes).
-- `per-account-channel-peer`: isolate by account + channel + sender (recommended for multi-account inboxes).
-Use `session.identityLinks` to map provider-prefixed peer ids to a canonical identity so the same person shares a DM session across channels when using `per-peer`, `per-channel-peer`, or `per-account-channel-peer`.
+- To continue a session in the Control UI, the terminal, or a coding harness, see [Session synchronization and attachment](/concepts/session-attachment).
+- For what happens to messages during a run, see [Command queue](/concepts/queue). For what Stop and reset affect, see [Session controller](/concepts/session-controller).
+- For one conversation across all your DM channels, see [The main session](/concepts/main-session).
 
-## Gateway is the source of truth
-All session state is **owned by the gateway** (the “master” OpenClaw). UI clients (macOS app, WebChat, etc.) must query the gateway for session lists and token counts instead of reading local files.
+## How messages are routed
 
-- In **remote mode**, the session store you care about lives on the remote gateway host, not your Mac.
-- Token counts shown in UIs come from the gateway’s store fields (`inputTokens`, `outputTokens`, `totalTokens`, `contextTokens`). Clients do not parse JSONL transcripts to “fix up” totals.
+| Source          | Behavior                      |
+| --------------- | ----------------------------- |
+| Direct messages | Shared session by default     |
+| Group chats     | Isolated per group by default |
+| Rooms/channels  | Isolated per room by default  |
+| Cron jobs       | Fresh session per run         |
+| Webhooks        | Isolated per hook             |
 
-## Where state lives
-- On the **gateway host**:
-  - Store file: `~/.openclaw/agents/<agentId>/sessions/sessions.json` (per agent).
-- Transcripts: `~/.openclaw/agents/<agentId>/sessions/<SessionId>.jsonl` (Telegram topic sessions use `.../<SessionId>-topic-<threadId>.jsonl`).
-- The store is a map `sessionKey -> { sessionId, updatedAt, ... }`. Deleting entries is safe; they are recreated on demand.
-- Group entries may include `displayName`, `channel`, `subject`, `room`, and `space` to label sessions in UIs.
-- Session entries include `origin` metadata (label + routing hints) so UIs can explain where a session came from.
-- OpenClaw does **not** read legacy Pi/Tau session folders.
+With `session.scope: "global"`, each agent still has its own session. `/stop`, reset,
+and delete affect only the selected agent.
 
-## Session pruning
-OpenClaw trims **old tool results** from the in-memory context right before LLM calls by default.
-This does **not** rewrite JSONL history. See [/concepts/session-pruning](/concepts/session-pruning).
+Commands and their replies are part of the history. Login, pairing, and sensitive
+`/config set` or `/debug set` values are redacted before they are saved. `/btw` and
+`/side` are not saved. Editing or deleting a message in the channel does not change
+the saved history.
 
-## Pre-compaction memory flush
-When a session nears auto-compaction, OpenClaw can run a **silent memory flush**
-turn that reminds the model to write durable notes to disk. This only runs when
-the workspace is writable. See [Memory](/concepts/memory) and
-[Compaction](/concepts/compaction).
+OpenClaw names new chats in the background. If you send only links, or fewer than
+four words without a link, it waits for the first turn to finish and uses the start
+of the reply for context. Text with a link starts naming immediately. A name you set
+yourself always wins.
 
-## Mapping transports → session keys
-- Direct chats follow `session.dmScope` (default `main`).
-  - `main`: `agent:<agentId>:<mainKey>` (continuity across devices/channels).
-    - Multiple phone numbers and channels can map to the same agent main key; they act as transports into one conversation.
-  - `per-peer`: `agent:<agentId>:dm:<peerId>`.
-  - `per-channel-peer`: `agent:<agentId>:<channel>:dm:<peerId>`.
-  - `per-account-channel-peer`: `agent:<agentId>:<channel>:<accountId>:dm:<peerId>` (accountId defaults to `default`).
-  - If `session.identityLinks` matches a provider-prefixed peer id (for example `telegram:123`), the canonical key replaces `<peerId>` so the same person shares a session across channels.
-- Group chats isolate state: `agent:<agentId>:<channel>:group:<id>` (rooms/channels use `agent:<agentId>:<channel>:channel:<id>`).
-  - Telegram forum topics append `:topic:<threadId>` to the group id for isolation.
-  - Legacy `group:<id>` keys are still recognized for migration.
-- Inbound contexts may still use `group:<id>`; the channel is inferred from `Provider` and normalized to the canonical `agent:<agentId>:<channel>:group:<id>` form.
-- Other sources:
-  - Cron jobs: `cron:<job.id>`
-  - Webhooks: `hook:<uuid>` (unless explicitly set by the hook)
-  - Node runs: `node-<nodeId>`
+## DM isolation
 
-## Lifecycle
-- Reset policy: sessions are reused until they expire, and expiry is evaluated on the next inbound message.
-- Daily reset: defaults to **4:00 AM local time on the gateway host**. A session is stale once its last update is earlier than the most recent daily reset time.
-- Idle reset (optional): `idleMinutes` adds a sliding idle window. When both daily and idle resets are configured, **whichever expires first** forces a new session.
-- Legacy idle-only: if you set `session.idleMinutes` without any `session.reset`/`resetByType` config, OpenClaw stays in idle-only mode for backward compatibility.
-- Per-type overrides (optional): `resetByType` lets you override the policy for `dm`, `group`, and `thread` sessions (thread = Slack/Discord threads, Telegram topics, Matrix threads when provided by the connector).
-- Per-channel overrides (optional): `resetByChannel` overrides the reset policy for a channel (applies to all session types for that channel and takes precedence over `reset`/`resetByType`).
-- Reset triggers: exact `/new` or `/reset` (plus any extras in `resetTriggers`) start a fresh session id and pass the remainder of the message through. `/new <model>` accepts a model alias, `provider/model`, or provider name (fuzzy match) to set the new session model. If `/new` or `/reset` is sent alone, OpenClaw runs a short “hello” greeting turn to confirm the reset.
-- Manual reset: delete specific keys from the store or remove the JSONL transcript; the next message recreates them.
-- Isolated cron jobs always mint a fresh `sessionId` per run (no idle reuse).
+By default, all DMs share one session, which is fine for single-user setups.
 
-## Send policy (optional)
-Block delivery for specific session types without listing individual ids.
+<Warning>
+If multiple people can message your agent, enable DM isolation. Without it, all
+users share the same conversation context, so Alice's private messages would be
+visible to Bob.
+</Warning>
 
 ```json5
 {
   session: {
-    sendPolicy: {
-      rules: [
-        { action: "deny", match: { channel: "discord", chatType: "group" } },
-        { action: "deny", match: { keyPrefix: "cron:" } }
-      ],
-      default: "allow"
-    }
-  }
+    dmScope: "per-channel-peer", // isolate by channel + sender
+  },
 }
 ```
 
-Runtime override (owner only):
-- `/send on` → allow for this session
-- `/send off` → deny for this session
-- `/send inherit` → clear override and use config rules
-Send these as standalone messages so they register.
+`session.dmScope` options:
 
-## Configuration (optional rename example)
+| Value                      | Behavior                                                 |
+| -------------------------- | -------------------------------------------------------- |
+| `main` (default)           | All DMs share the [main session](/concepts/main-session) |
+| `per-peer`                 | Isolate by sender, across channels                       |
+| `per-channel-peer`         | Isolate by channel + sender (recommended)                |
+| `per-account-channel-peer` | Isolate by account + channel + sender                    |
+
+Slack Agent View and Assistant View DMs always get one session per thread, even under
+`main`. See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
+
+<Tip>
+If the same person contacts you from multiple channels, use
+`session.identityLinks` to map their identities to one shared peer id so
+they share a session.
+</Tip>
+
+Verify your setup with `openclaw security audit`.
+
+If you go back to `main` after using DM isolation, preview the leftover sessions with
+`openclaw sessions cleanup --dry-run --fix-dm-scope`. Run it without `--dry-run` to
+retire them. Their transcripts are kept as deleted archives.
+
+<a id="retired-channel-docking" />
+
+The `/dock-*` commands do not move replies to another channel. To keep a conversation
+attached to a subagent, use
+[thread-bound sessions](/tools/subagents#thread-bound-sessions).
+
+## Group and room routing
+
+`session.groupScope` controls which session groups, rooms, and channels use:
+
+| Value                 | Behavior                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| `per-group` (default) | Each group, room, or channel has its own session                                   |
+| `main`                | Groups, rooms, and channels use the agent's [main session](/concepts/main-session) |
+
+A route binding overrides the global value, for example to let one team room join the
+main conversation:
+
 ```json5
-// ~/.openclaw/openclaw.json
+{
+  bindings: [
+    {
+      agentId: "main",
+      match: {
+        channel: "slack",
+        peer: { kind: "channel", id: "C0123TEAM" },
+      },
+      session: { groupScope: "main" },
+    },
+  ],
+}
+```
+
+Use `peer.kind: "group"` for providers that classify the room as a group. This setting
+does not change DM routing, mention gating, or where replies go.
+
+## Creators and assigned owners
+
+A delegated session or automation keeps the person who started it as its creator, when
+OpenClaw can verify that person. The assigned owner is separate. Changing the owner
+does not transfer the creator's rights to share, archive, restore, or manage public
+links. Work with no person behind it belongs to the agent or system.
+
+See [Multi-user mode](/concepts/multi-user#assigning-an-owner).
+
+## Incognito sessions
+
+To keep a thread off disk, open **New thread** in the Control UI and turn on
+**Incognito** before you start. The session lives only in memory. It ends after 24
+hours or when the Gateway restarts, whichever comes first. Activity does not extend
+it. When it ends, active work stops and nothing is archived.
+
+<Warning>
+On the Codex runtime, the Codex app-server still writes each message you submit to its own diagnostic log database (`logs_2.sqlite` in that agent's Codex home), including messages in incognito threads. Codex offers no setting that turns this log off. For conversations that must not reach disk, use an agent on the OpenClaw runtime.
+</Warning>
+
+Incognito does not make everything private:
+
+- The agent's tools work as usual. A tool that writes a file, or a request to save something, still leaves data behind.
+- Your model provider still processes your messages.
+- The person who runs the Gateway can still see live sessions. Other users cannot, unless they have admin scope.
+- Message content stays out of ordinary logs. OpenClaw still records audit metadata without content.
+
+Agent session tools and transcript search never show incognito threads. The automatic
+memory flush does not run for them.
+
+## Remember across conversations
+
+For a personal or fully trusted agent, set
+`memory.search.rememberAcrossConversations: true` to let private conversations recall
+relevant context from each other. Their transcripts stay separate. Under the default
+`session.groupScope: "per-group"`, groups and channels neither supply nor receive this
+private context.
+
+The memory provider must support protected private recall. See
+[Active Memory](/concepts/active-memory#remember-across-conversations).
+
+## Session lifecycle
+
+A session continues until you reset it or a reset policy does:
+
+- **No automatic reset** (default, `mode: "none"`): [compaction](/concepts/compaction) keeps the context small as the conversation grows.
+- **Daily reset** (`mode: "daily"`): a new session at `session.reset.atHour` (0-23, default `4`), in the Gateway host's local time.
+- **Idle reset** (`mode: "idle"`): a new session after `session.reset.idleMinutes` without a message from a person. Heartbeats, cron, and background commands do not count as activity.
+- **Manual reset**: send `/new` or `/reset`. `/new <model>` also switches the model, and `/new default` clears a pinned model.
+
+If both daily and idle resets are configured, the first one to expire wins. The message
+that triggers a reset continues in the new conversation.
+
+```json5
 {
   session: {
-    scope: "per-sender",      // keep group keys separate
-    dmScope: "main",          // DM continuity (set per-channel-peer/per-account-channel-peer for shared inboxes)
-    identityLinks: {
-      alice: ["telegram:123456789", "discord:987654321012345678"]
-    },
-    reset: {
-      // Defaults: mode=daily, atHour=4 (gateway host local time).
-      // If you also set idleMinutes, whichever expires first wins.
-      mode: "daily",
-      atHour: 4,
-      idleMinutes: 120
-    },
+    reset: { mode: "daily", atHour: 4 },
     resetByType: {
-      thread: { mode: "daily", atHour: 4 },
-      dm: { mode: "idle", idleMinutes: 240 },
-      group: { mode: "idle", idleMinutes: 120 }
+      group: { mode: "idle", idleMinutes: 120 },
+      thread: { mode: "daily", atHour: 6 },
     },
     resetByChannel: {
-      discord: { mode: "idle", idleMinutes: 10080 }
+      discord: { mode: "idle", idleMinutes: 10080 },
     },
-    resetTriggers: ["/new", "/reset"],
-    store: "~/.openclaw/agents/{agentId}/sessions/sessions.json",
-    mainKey: "main",
-  }
+  },
 }
 ```
 
-## Inspecting
-- `openclaw status` — shows store path and recent sessions.
-- `openclaw sessions --json` — dumps every entry (filter with `--active <minutes>`).
-- `openclaw gateway call sessions.list --params '{}'` — fetch sessions from the running gateway (use `--url`/`--token` for remote gateway access).
-- Send `/status` as a standalone message in chat to see whether the agent is reachable, how much of the session context is used, current thinking/verbose toggles, and when your WhatsApp web creds were last refreshed (helps spot relink needs).
-- Send `/context list` or `/context detail` to see what’s in the system prompt and injected workspace files (and the biggest context contributors).
-- Send `/stop` as a standalone message to abort the current run, clear queued followups for that session, and stop any sub-agent runs spawned from it (the reply includes the stopped count).
-- Send `/compact` (optional instructions) as a standalone message to summarize older context and free up window space. See [/concepts/compaction](/concepts/compaction).
-- JSONL transcripts can be opened directly to review full turns.
+`resetByType` accepts `direct`, `group`, and `thread`. Config validation rejects `dm`
+and `session.idleMinutes`; run `openclaw doctor --fix` to migrate them.
 
-## Tips
-- Keep the primary key dedicated to 1:1 traffic; let groups keep their own keys.
-- When automating cleanup, delete individual keys instead of the whole store to preserve context elsewhere.
+## Gateway restart recovery
 
-## Session origin metadata
-Each session entry records where it came from (best-effort) in `origin`:
-- `label`: human label (resolved from conversation label + group subject/channel)
-- `provider`: normalized channel id (including extensions)
-- `from`/`to`: raw routing ids from the inbound envelope
-- `accountId`: provider account id (when multi-account)
-- `threadId`: thread/topic id when the channel supports it
-The origin fields are populated for direct messages, channels, and groups. If a
-connector only updates delivery routing (for example, to keep a DM main session
-fresh), it should still provide inbound context so the session keeps its
-explainer metadata. Extensions can do this by sending `ConversationLabel`,
-`GroupSubject`, `GroupChannel`, `GroupSpace`, and `SenderName` in the inbound
-context and calling `recordSessionMetaFromInbound` (or passing the same context
-to `updateLastRoute`).
+After a restart or crash, the Gateway asks each interrupted session to check its files,
+processes, subagents, and external actions, and then continue. Messages that were
+waiting run next, in order. A session is skipped if it was deleted or archived, or if
+its owner lost access.
+
+A restart cannot prove that an external action happened exactly once. Check before you
+repeat one. See [Restart recovery](/gateway/restart-recovery).
+
+## Where state lives
+
+- **Sessions and transcripts:** `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
+- **Archived transcripts:** `~/.openclaw/agents/<agentId>/sessions/`
+- **Older session store:** `~/.openclaw/agents/<agentId>/sessions/sessions.json`
+
+If the Gateway finds an older `sessions.json` store, it does not become ready and prints
+a Doctor command. Stop the Gateway, back up its state, run `openclaw doctor --fix`, and
+start it again. To inspect first, run
+`openclaw doctor --session-sqlite inspect --session-sqlite-all-agents`. See the
+[Doctor migration sequence](/cli/doctor#session-sqlite-migration).
+
+A compressed archive that would expand past 4 GiB fails to open with an error and is
+left unchanged.
+
+## Session maintenance
+
+OpenClaw archives and removes old sessions. Defaults:
+
+```json5
+{
+  session: {
+    maintenance: {
+      mode: "enforce",
+      pruneAfter: "30d",
+      archiveDashboardAfter: "7d",
+      maxEntries: 5000,
+      preserveRecent: false,
+    },
+  },
+}
+```
+
+| Key under `session.maintenance` | Default   | Meaning                                                                                              |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------- |
+| `mode`                          | `enforce` | `enforce` applies cleanup. `warn` skips it; Doctor and `openclaw status` still report overages.      |
+| `pruneAfter`                    | `30d`     | Archive ordinary sessions after this much inactivity.                                                |
+| `archiveDashboardAfter`         | `7d`      | Archive inactive dashboard sessions. `false` or `0` turns this off.                                  |
+| `maxEntries`                    | `5000`    | Most unarchived sessions. Above it, the oldest are archived.                                         |
+| `maxDiskBytes`                  | `10gb`    | Disk budget per agent. Above it, old history and then sessions archived by `maxEntries` are deleted. |
+| `preserveRecent`                | `false`   | Protect sessions active within a duration such as `"7d"`.                                            |
+
+See [Session config](/gateway/config-agents/sessions) for every key.
+
+What gets removed:
+
+- Ordinary sessions are archived first, and you can search and restore them.
+- Cron, hook, heartbeat, ACP, and subagent sessions are deleted, not archived.
+- Model-check sessions (`agent:*:explicit:model-run-<uuid>`) are removed after 24 hours when the store is under pressure.
+- Archives created because of `maxEntries` can be deleted when the disk budget is exceeded.
+
+What is protected:
+
+- Pinned sessions and active work.
+- Sessions you archived yourself, and sessions archived by age.
+- Sessions tied to an external chat, such as a DM, group, or thread. They are not removed by the entry cap.
+
+Protected sessions can keep the total above the limits. You can pin top-level sessions,
+but not subagent runs or nested children.
+
+Run cleanup by hand:
+
+```bash
+openclaw sessions cleanup --dry-run
+openclaw sessions cleanup --enforce
+```
+
+If the store stays over its disk budget, the log warns you. Raise
+`session.maintenance.maxDiskBytes`, or export and delete sessions you do not need.
+`session history disk budget deferred until a completed WAL checkpoint is observed`
+means that another reader is using the database. OpenClaw tries again later.
+
+In `enforce` mode, the ACPX plugin also deletes records of closed ACPX sessions older
+than `pruneAfter`. See
+[ACP agents setup](/tools/acp-agents-setup#closed-session-records).
+
+## Inspecting sessions
+
+| Command                    | Shows                                           |
+| -------------------------- | ----------------------------------------------- |
+| `openclaw status`          | Session store path and recent activity          |
+| `openclaw sessions --json` | All sessions (filter with `--active <minutes>`) |
+| `/status` in chat          | Context usage, model, and toggles               |
+| `/context list`            | What is in the system prompt                    |
+
+For Gateway clients: `sessions.list` with `includeLastMessage` adds `lastMessagePreview` and,
+when available, `lastAssistantMessage` with its timestamp.
+
+`sessions.branches.list` can return a retryable `UNAVAILABLE` error after ten seconds. Try
+again.
+
+<a id="further-reading" />
+
+## Related
+
+- [Session search](/concepts/session-search) - full-text recall across past transcripts
+- [Session Pruning](/concepts/session-pruning) - trimming tool results
+- [Compaction](/concepts/compaction) - summarizing long conversations
+- [Session Tools](/concepts/session-tool) - agent tools for cross-session work
+- [Session Management Deep Dive](/reference/session-management-compaction) - store schema, transcripts, and advanced config
+- [Multi-Agent](/concepts/multi-agent) - routing and session isolation across agents
+- [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools) - per-agent restrictions
+- [Command queue](/concepts/queue)
+- [Channel routing](/channels/channel-routing) - how inbound messages are routed to sessions

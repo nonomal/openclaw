@@ -1,18 +1,31 @@
-import { Command } from "commander";
-import { createProgramContext } from "./context.js";
-import { registerProgramCommands } from "./command-registry.js";
+import process from "node:process";
+import { registerCoreCliCommands } from "./command-registry-core.js";
+import { createProgramContext, type ProgramContext } from "./context.js";
 import { configureProgramHelp } from "./help.js";
+import { OpenClawCommand } from "./openclaw-command.js";
 import { registerPreActionHooks } from "./preaction.js";
+import { setProgramContext } from "./program-context.js";
+import { registerSubCliCommands } from "./register.subclis.js";
 
-export function buildProgram() {
-  const program = new Command();
-  const ctx = createProgramContext();
+export function buildProgram(
+  prepared?: Pick<ProgramContext, "doctorDatabasePreflight" | "runtimeRecoveryEnv">,
+) {
+  const program = new OpenClawCommand();
+  program.enablePositionalOptions();
+  program.exitOverride((err) => {
+    process.exitCode = err.exitCode;
+    err.name = "CommanderError";
+    throw err;
+  });
+  const ctx = createProgramContext(prepared);
   const argv = process.argv;
 
+  setProgramContext(program, ctx);
   configureProgramHelp(program, ctx);
   registerPreActionHooks(program, ctx.programVersion);
 
-  registerProgramCommands(program, ctx, argv);
+  registerCoreCliCommands(program, ctx, argv);
+  registerSubCliCommands(program, argv);
 
   return program;
 }

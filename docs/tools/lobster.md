@@ -1,46 +1,90 @@
 ---
+summary: "Typed workflow runtime for OpenClaw with resumable approval and input gates."
 title: Lobster
-summary: "Typed workflow runtime for OpenClaw with resumable approval gates."
-description: Typed workflow runtime for OpenClaw — composable pipelines with approval gates.
 read_when:
-  - You want deterministic multi-step workflows with explicit approvals
+  - You want repeatable multi-step workflows with approvals or structured questions
   - You need to resume a workflow without re-running earlier steps
 ---
 
-# Lobster
+Lobster runs a multi-step workflow as one tool call. The workflow pauses for approval or
+input before side effects such as send, post, or delete. Resuming it does not run the
+earlier steps again.
 
-Lobster is a workflow shell that lets OpenClaw run multi-step tool sequences as a single, deterministic operation with explicit approval checkpoints.
+<a id="why" />
 
-## Hook
+For example, one call can triage email and stop before it sends anything:
 
-Your assistant can build the tools that manage itself. Ask for a workflow, and 30 minutes later you have a CLI plus pipelines that run as one call. Lobster is the missing piece: deterministic pipelines, explicit approvals, and resumable state.
+```json
+{ "action": "run", "pipeline": "email.triage --limit 20", "timeoutMs": 30000 }
+```
 
-## Why
+```json
+{
+  "ok": true,
+  "status": "needs_approval",
+  "output": [{ "summary": "5 need replies, 2 need action" }],
+  "requiresApproval": {
+    "type": "approval_request",
+    "prompt": "Send 2 draft replies?",
+    "items": [],
+    "resumeToken": "..."
+  }
+}
+```
 
-Today, complex workflows require many back-and-forth tool calls. Each call costs tokens, and the LLM has to orchestrate every step. Lobster moves that orchestration into a typed runtime:
+<a id="how-it-works" />
 
-- **One call instead of many**: OpenClaw runs one Lobster tool call and gets a structured result.
-- **Approvals built in**: Side effects (send email, post comment) halt the workflow until explicitly approved.
-- **Resumable**: Halted workflows return a token; approve and resume without re-running everything.
+## Enable
 
-## Why a DSL instead of plain programs?
+Lobster is an **optional** plugin tool that you install separately:
 
-Lobster is intentionally small. The goal is not "a new language," it's a predictable, AI-friendly pipeline spec with first-class approvals and resume tokens.
+```bash
+openclaw plugins install @openclaw/lobster
+```
 
-- **Approve/resume is built in**: A normal program can prompt a human, but it can’t *pause and resume* with a durable token without you inventing that runtime yourself.
-- **Determinism + auditability**: Pipelines are data, so they’re easy to log, diff, replay, and review.
-- **Constrained surface for AI**: A tiny grammar + JSON piping reduces “creative” code paths and makes validation realistic.
-- **Safety policy baked in**: Timeouts, output caps, sandbox checks, and allowlists are enforced by the runtime, not each script.
-- **Still programmable**: Each step can call any CLI or script. If you want JS/TS, generate `.lobster` files from code.
+Installation applies to a running Gateway automatically; otherwise it takes effect
+on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-## How it works
+Then allow the tool globally:
 
-OpenClaw launches the local `lobster` CLI in **tool mode** and parses a JSON envelope from stdout.
-If the pipeline pauses for approval, the tool returns a `resumeToken` so you can continue later.
+```json
+{
+  "tools": {
+    "alsoAllow": ["lobster"]
+  }
+}
+```
+
+Or per-agent:
+
+```json
+{
+  "agents": {
+    "entries": {
+      "main": {
+        "tools": {
+          "alsoAllow": ["lobster"]
+        }
+      }
+    }
+  }
+}
+```
+
+<Note>
+`alsoAllow` adds `lobster` to the active tool profile. `tools.allow` instead limits the
+agent to the tools you list.
+</Note>
+
+The tool is not available in sandboxed sessions.
+
+The plugin does not need the standalone Lobster CLI. To use the CLI outside OpenClaw,
+install it from the [Lobster repo](https://github.com/openclaw/lobster).
 
 ## Pattern: small CLI + JSON pipes + approvals
 
-Build tiny commands that speak JSON, then chain them into a single Lobster call. (Example command names below — swap in your own.)
+Build tiny commands that speak JSON, then chain them into one Lobster call.
+(Example command names below - swap in your own.)
 
 ```bash
 inbox list --json
@@ -66,8 +110,6 @@ If the pipeline requests approval, resume with the token:
 }
 ```
 
-AI triggers the workflow; Lobster executes the steps. Approval gates keep side effects explicit and auditable.
-
 Example: map input items into tool calls:
 
 ```bash
@@ -77,11 +119,8 @@ gog.gmail.search --query 'newer_than:1d' \
 
 ## JSON-only LLM steps (llm-task)
 
-For workflows that need a **structured LLM step**, enable the optional
-`llm-task` plugin tool and call it from Lobster. This keeps the workflow
-deterministic while still letting you classify/summarize/draft with a model.
-
-Enable the tool:
+For a structured LLM step in a workflow, enable the optional
+[`llm-task`](/tools/llm-task) tool:
 
 ```json
 {
@@ -91,21 +130,29 @@ Enable the tool:
     }
   },
   "agents": {
-    "list": [
-      {
-        "id": "main",
-        "tools": { "allow": ["llm-task"] }
+    "entries": {
+      "main": {
+        "tools": { "alsoAllow": ["llm-task"] }
       }
-    ]
+    }
   }
 }
 ```
 
-Use it in a pipeline:
+### Important limitation: embedded Lobster vs `openclaw.invoke`
+
+The installed plugin runs workflows inside the Gateway. There, `openclaw.invoke` does not
+get a Gateway URL or auth automatically, so nested calls such as this one are **not
+reliable**. Call `llm-task` directly outside Lobster, or use steps that do not need
+`openclaw.invoke`.
+
+With the **standalone Lobster CLI**, configured with the correct Gateway URL and auth,
+you can use:
 
 ```lobster
 openclaw.invoke --tool llm-task --action json --args-json '{
   "prompt": "Given the input email, return intent and draft.",
+  "thinking": "low",
   "input": { "subject": "Hello", "body": "Can you help?" },
   "schema": {
     "type": "object",
@@ -119,11 +166,18 @@ openclaw.invoke --tool llm-task --action json --args-json '{
 }'
 ```
 
-See [LLM Task](/tools/llm-task) for details and configuration options.
+`openclaw.invoke` and `clawd.invoke` read `OPENCLAW_TOKEN` or `CLAWD_TOKEN` only for
+`localhost`, `127.0.0.1`, or `[::1]`. For any other endpoint, pass `--token`. This is the
+Gateway credential, not the workflow's resume `token`.
+
+If a call times out or fails after it was sent, Lobster does not retry it, because the
+Gateway may already have performed the action. Check before you run it again.
 
 ## Workflow files (.lobster)
 
-Lobster can run YAML/JSON workflow files with `name`, `args`, `steps`, `env`, `condition`, and `approval` fields. In OpenClaw tool calls, set `pipeline` to the file path.
+Lobster can run YAML/JSON workflow files with `name`, `args`, `steps`, `env`,
+`condition`, and `approval` fields. Set `pipeline` to the file path in the tool
+call.
 
 ```yaml
 name: inbox-triage
@@ -148,111 +202,30 @@ steps:
 
 Notes:
 
-- `stdin: $step.stdout` and `stdin: $step.json` pass a prior step’s output.
+- `stdin: $step.stdout` and `stdin: $step.json` pass a prior step's output.
 - `condition` (or `when`) can gate steps on `$step.approved`.
 
-## Install Lobster
+### Injected environment variables
 
-Install the Lobster CLI on the **same host** that runs the OpenClaw Gateway (see the [Lobster repo](https://github.com/openclaw/lobster)), and ensure `lobster` is on `PATH`.
-If you want to use a custom binary location, pass an **absolute** `lobsterPath` in the tool call.
+Steps inherit the parent environment and these variables:
 
-## Enable the tool
+| Variable             | Value                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `LOBSTER_ARG_<NAME>` | One per workflow arg. The name is uppercase, with other characters replaced by `_`: `user-id` is `LOBSTER_ARG_USER_ID`. |
+| `LOBSTER_ARGS_JSON`  | All args as one JSON string.                                                                                            |
 
-Lobster is an **optional** plugin tool (not enabled by default).
-
-Recommended (additive, safe):
-
-```json
-{
-  "tools": {
-    "alsoAllow": ["lobster"]
-  }
-}
-```
-
-Or per-agent:
-
-```json
-{
-  "agents": {
-    "list": [
-      {
-        "id": "main",
-        "tools": {
-          "alsoAllow": ["lobster"]
-        }
-      }
-    ]
-  }
-}
-```
-
-Avoid using `tools.allow: ["lobster"]` unless you intend to run in restrictive allowlist mode.
-
-Note: allowlists are opt-in for optional plugins. If your allowlist only names
-plugin tools (like `lobster`), OpenClaw keeps core tools enabled. To restrict core
-tools, include the core tools or groups you want in the allowlist too.
-
-## Example: Email triage
-
-Without Lobster:
-```
-User: "Check my email and draft replies"
-→ openclaw calls gmail.list
-→ LLM summarizes
-→ User: "draft replies to #2 and #5"
-→ LLM drafts
-→ User: "send #2"
-→ openclaw calls gmail.send
-(repeat daily, no memory of what was triaged)
-```
-
-With Lobster:
-```json
-{
-  "action": "run",
-  "pipeline": "email.triage --limit 20",
-  "timeoutMs": 30000
-}
-```
-
-Returns a JSON envelope (truncated):
-```json
-{
-  "ok": true,
-  "status": "needs_approval",
-  "output": [{ "summary": "5 need replies, 2 need action" }],
-  "requiresApproval": {
-    "type": "approval_request",
-    "prompt": "Send 2 draft replies?",
-    "items": [],
-    "resumeToken": "..."
-  }
-}
-```
-
-User approves → resume:
-```json
-{
-  "action": "resume",
-  "token": "<resumeToken>",
-  "approve": true
-}
-```
-
-One workflow. Deterministic. Safe.
+There are no variables for step output. Use `$step.stdout`, `$step.json`, or
+`$step.json.<field>` in a `stdin:`, `env:`, or `condition:` value.
 
 ## Tool parameters
 
 ### `run`
 
-Run a pipeline in tool mode.
-
 ```json
 {
   "action": "run",
   "pipeline": "gog.gmail.search --query 'newer_than:1d' | email.triage",
-  "cwd": "/path/to/workspace",
+  "cwd": "workspace",
   "timeoutMs": 30000,
   "maxStdoutBytes": 512000
 }
@@ -268,9 +241,15 @@ Run a workflow file with args:
 }
 ```
 
-### `resume`
+| Field            | Default     | Notes                                                                                                        |
+| ---------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `pipeline`       | required    | Inline pipeline string, or a path ending in `.lobster`/`.yaml`/`.yml`/`.json` for a workflow file.           |
+| `cwd`            | gateway cwd | Relative working directory; must resolve inside the gateway working directory (absolute paths are rejected). |
+| `timeoutMs`      | `20000`     | Aborts the run if exceeded.                                                                                  |
+| `maxStdoutBytes` | `512000`    | Aborts if captured stdout, stderr, or the embedded JSON result exceeds this size.                            |
+| `argsJson`       | -           | JSON string of args for a workflow file (ignored for inline pipelines).                                      |
 
-Continue a halted workflow after approval.
+### `resume`
 
 ```json
 {
@@ -280,59 +259,101 @@ Continue a halted workflow after approval.
 }
 ```
 
-### Optional inputs
+For approvals, use `token` or `approvalId` from `requiresApproval` and a boolean
+`approve`. For input, use `token` from `requiresInput` and `responseJson`.
+To cancel either kind of checkpoint, use `cancel: true` instead of a decision.
+Supply exactly one of `approve`, `responseJson`, or `cancel: true`.
 
-- `lobsterPath`: Absolute path to the Lobster binary (omit to use `PATH`).
-- `cwd`: Working directory for the pipeline (defaults to the current process working directory).
-- `timeoutMs`: Kill the subprocess if it exceeds this duration (default: 20000).
-- `maxStdoutBytes`: Kill the subprocess if stdout exceeds this size (default: 512000).
-- `argsJson`: JSON string passed to `lobster run --args-json` (workflow files only).
+### Structured input
+
+A workflow `input` step or an inline `ask` stage returns `needs_input` with the
+question, a JSON Schema and a resume token. Optional `defaults` and `subject`
+provide suggested values and material to review. For example:
+
+```json
+{
+  "status": "needs_input",
+  "requiresInput": {
+    "type": "input_request",
+    "prompt": "What feedback should be included?",
+    "responseSchema": { "type": "string" },
+    "resumeToken": "<resumeToken>"
+  }
+}
+```
+
+The agent presents the question in chat, then sends the user's answer as JSON:
+
+```json
+{
+  "action": "resume",
+  "token": "<resumeToken>",
+  "responseJson": "\"Please shorten the introduction.\""
+}
+```
+
+`responseJson` can encode any value the schema allows. If the answer is not valid, you
+can correct it and resume again. A resume can return another question or approval request.
+
+Keep the returned token: the plugin cannot list pending checkpoints. Tokens are not bound
+to a user or session, so anyone allowed to use the tool can resume with one.
 
 ## Output envelope
 
-Lobster returns a JSON envelope with one of three statuses:
+Lobster returns a JSON envelope with one of four statuses:
 
-- `ok` → finished successfully
-- `needs_approval` → paused; `requiresApproval.resumeToken` is required to resume
-- `cancelled` → explicitly denied or cancelled
-
-The tool surfaces the envelope in both `content` (pretty JSON) and `details` (raw object).
+- `ok` - finished successfully
+- `needs_approval` - paused; `requiresApproval` carries a `resumeToken` and a
+  short `approvalId`, either of which can resume the run
+- `needs_input` - paused; `requiresInput` carries the question, answer schema
+  and `resumeToken`
+- `cancelled` - explicitly denied or cancelled
 
 ## Approvals
 
 If `requiresApproval` is present, inspect the prompt and decide:
 
-- `approve: true` → resume and continue side effects
-- `approve: false` → cancel and finalize the workflow
+- `approve: true` - resume and continue side effects
+- `approve: false` - cancel and finalize the workflow
 
-Use `approve --preview-from-stdin --limit N` to attach a JSON preview to approval requests without custom jq/heredoc glue. Resume tokens are now compact: Lobster stores workflow resume state under its state dir and hands back a small token key.
-
-## OpenProse
-
-OpenProse pairs well with Lobster: use `/prose` to orchestrate multi-agent prep, then run a Lobster pipeline for deterministic approvals. If a Prose program needs Lobster, allow the `lobster` tool for sub-agents via `tools.subagents.tools`. See [OpenProse](/prose).
+Use `approve --preview-from-stdin --limit N` to attach a JSON preview to an approval
+request. Paused workflows are stored in `~/.lobster/state`. Set `LOBSTER_STATE_DIR` to
+change the directory.
 
 ## Safety
 
-- **Local subprocess only** — no network calls from the plugin itself.
-- **No secrets** — Lobster doesn't manage OAuth; it calls OpenClaw tools that do.
-- **Sandbox-aware** — disabled when the tool context is sandboxed.
-- **Hardened** — `lobsterPath` must be absolute if specified; timeouts and output caps enforced.
+- **Runs its own commands**: enabling Lobster and allowing the `lobster` tool lets the
+  model run the shell commands in its pipelines on the Gateway host. Exec approvals,
+  `tools.exec`, and the exec rules of
+  [session permission modes](/gateway/permission-modes) apply to the `exec` tool, not to
+  Lobster. To keep an agent from running commands, leave `lobster` out of its tool
+  allowlist.
+- **Stopping**: stopping the agent turn, or reaching its time limit, stops running
+  workflow commands and prevents later steps from starting.
 
 ## Troubleshooting
 
-- **`lobster subprocess timed out`** → increase `timeoutMs`, or split a long pipeline.
-- **`lobster output exceeded maxStdoutBytes`** → raise `maxStdoutBytes` or reduce output size.
-- **`lobster returned invalid JSON`** → ensure the pipeline runs in tool mode and prints only JSON.
-- **`lobster failed (code …)`** → run the same pipeline in a terminal to inspect stderr.
+| Error                                                         | Cause / fix                                                                 |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `lobster runtime timed out`                                   | Pipeline exceeded `timeoutMs`. Increase it or split the pipeline.           |
+| `lobster stdout exceeded maxStdoutBytes` (or `stderr`)        | Captured output exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
+| `lobster runtime result exceeded maxStdoutBytes`              | The JSON result exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
+| `run --args-json must be valid JSON`                          | `argsJson` (workflow-file runs) failed to parse. Fix the JSON string.       |
+| `lobster runtime failed` (or another `runtime_error` message) | The workflow runtime returned an error. Check the Gateway logs for details. |
 
-## Learn more
-
-- [Plugins](/plugin)
-- [Plugin tool authoring](/plugins/agent-tools)
+<a id="learn-more" />
 
 ## Case study: community workflows
 
-One public example: a “second brain” CLI + Lobster pipelines that manage three Markdown vaults (personal, partner, shared). The CLI emits JSON for stats, inbox listings, and stale scans; Lobster chains those commands into workflows like `weekly-review`, `inbox-triage`, `memory-consolidation`, and `shared-task-sync`, each with approval gates. AI handles judgment (categorization) when available and falls back to deterministic rules when not.
+[brain-cli](https://github.com/bloomedai/brain-cli) uses Lobster pipelines such as
+`weekly-review` and `inbox-triage`, each with approval gates, to manage three Markdown
+vaults. See the
+[announcement thread](https://x.com/plattenschieber/status/2014508656335770033).
 
-- Thread: https://x.com/plattenschieber/status/2014508656335770033
-- Repo: https://github.com/bloomedai/brain-cli
+## Related
+
+- [Automation](/automation) - all automation mechanisms
+- [Plugins](/tools/plugin) - install and manage plugins
+- [Plugin tool authoring](/plugins/building-plugins#registering-agent-tools)
+- [Tools Overview](/tools) - all available agent tools
+- [Lobster plugin reference](/plugins/reference/lobster) - manifest, config, and tool reference for the plugin

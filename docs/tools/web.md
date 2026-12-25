@@ -1,104 +1,261 @@
 ---
-summary: "Web search + fetch tools (Brave Search API, Perplexity direct/OpenRouter)"
+summary: "web_search, x_search, and web_fetch -- search the web, search X posts, or fetch page content"
+title: "Web search"
+sidebarTitle: "Web Search"
 read_when:
-  - You want to enable web_search or web_fetch
-  - You need Brave Search API key setup
-  - You want to use Perplexity Sonar for web search
+  - You want to enable or configure web_search
+  - You want to enable or configure x_search
+  - You need to choose a search provider
+  - You want to understand auto-detection and provider selection
 ---
 
-# Web tools
+`web_search` searches the web with your configured provider. OpenClaw also bundles
+`x_search` for X (formerly Twitter) posts and [`web_fetch`](/tools/web-fetch) for fetching a
+specific URL. For JS-heavy sites or logins, use the [Web Browser](/tools/browser).
 
-OpenClaw ships two lightweight web tools:
+## Quick start
 
-- `web_search` — Search the web via Brave Search API (default) or Perplexity Sonar (direct or via OpenRouter).
-- `web_fetch` — HTTP fetch + readable extraction (HTML → markdown/text).
+<Steps>
+  <Step title="Choose a provider">
+    Some providers need no key, others need an API key. See
+    [Choosing a provider](#choosing-a-provider).
+  </Step>
+  <Step title="Configure">
+    Open **Settings → Search** in the Control UI to choose a provider, configure
+    its credentials, and test a search. Or use the CLI:
 
-These are **not** browser automation. For JS-heavy sites or logins, use the
-[Browser tool](/tools/browser).
+    ```bash
+    openclaw configure --section web
+    ```
+    You can instead set the provider's env var (for example `BRAVE_API_KEY`), or
+    say `configure web search` to [OpenClaw](/cli/openclaw) in `openclaw setup` or
+    **Settings → Ask OpenClaw**.
 
-## How it works
+  </Step>
+  <Step title="Use it">
+    ```javascript
+    await web_search({ query: "OpenClaw plugin SDK" });
+    await x_search({ query: "dinner recipes" });
+    ```
 
-- `web_search` calls your configured provider and returns results.
-  - **Brave** (default): returns structured results (title, URL, snippet).
-  - **Perplexity**: returns AI-synthesized answers with citations from real-time web search.
-- Results are cached by query for 15 minutes (configurable).
-- `web_fetch` does a plain HTTP GET and extracts readable content
-  (HTML → markdown/text). It does **not** execute JavaScript.
-- `web_fetch` is enabled by default (unless explicitly disabled).
+  </Step>
+</Steps>
 
-## Choosing a search provider
+## Search settings
 
-| Provider | Pros | Cons | API Key |
-|----------|------|------|---------|
-| **Brave** (default) | Fast, structured results, free tier | Traditional search results | `BRAVE_API_KEY` |
-| **Perplexity** | AI-synthesized answers, citations, real-time | Requires Perplexity or OpenRouter access | `OPENROUTER_API_KEY` or `PERPLEXITY_API_KEY` |
+**Settings → Search** (Gateway administrator access) shows the effective search route for a
+chosen agent and model: native search, a managed provider, disabled, or unavailable.
 
-See [Brave Search setup](/brave-search) and [Perplexity Sonar](/perplexity) for provider-specific details.
+- **Automatic** uses the model's native search, or the managed provider chosen by [auto-detection](#auto-detection).
+- A managed provider works through `web_search` for any model.
+- **Configured** means setup information is present, not that the provider works.
+- **Test search** runs a query through the managed provider (normal billing). **Test in chat** opens an unsent chat to check native search.
 
-Set the provider in config:
+When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
+without native search direct you to **Plugins** in the Control UI to choose a web search plugin.
+When a public HTTPS link is available, the hint opens the Web category with the web-search filter. Otherwise, it names the Plugins page without a link. A Control UI without capability filters shows the full Web category.
+In a terminal, run `openclaw configure --section web`. If the Control UI is disabled, the hint gives only this command.
 
-```json5
-{
-  tools: {
-    web: {
-      search: {
-        provider: "brave"  // or "perplexity"
-      }
+## Choosing a provider
+
+Each guide covers authentication and options.
+
+| Provider                                         | Results and access                                                                     |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| [Brave Search](/tools/brave-search)              | Structured results; `llm-context` mode, country and language filters. Free tier.       |
+| [Codex Hosted Search](/plugins/codex-harness)    | AI-synthesized answers through your Codex account.                                     |
+| [DeepSeek](/providers/deepseek#web-search)       | Structured results with model-oriented summaries.                                      |
+| [DuckDuckGo](/tools/duckduckgo-search)           | No API key. Unofficial HTML-based integration.                                         |
+| [Exa](/tools/exa-search)                         | Neural and keyword search with content extraction.                                     |
+| [Firecrawl](/tools/firecrawl)                    | Structured results; pair with `firecrawl_search` and `firecrawl_scrape`.               |
+| [Gemini](/tools/gemini-search)                   | AI-synthesized answers with citations. Gemini API key or Google AI Ultra plan sign-in. |
+| [Grok](/tools/grok-search)                       | AI-synthesized answers with citations via xAI.                                         |
+| [Kimi](/tools/kimi-search)                       | Structured results via Moonshot.                                                       |
+| [MiniMax Search](/tools/minimax-search)          | Structured results via the MiniMax Token Plan.                                         |
+| [Ollama Web Search](/tools/ollama-search)        | Signed-in local Ollama host or the hosted Ollama API.                                  |
+| [Parallel](/tools/parallel-search)               | Paid API with higher rate limits and objective tuning.                                 |
+| [Parallel Search (Free)](/tools/parallel-search) | No API key. Free Search MCP with dense excerpts.                                       |
+| [Perplexity](/tools/perplexity-search)           | Structured results with extraction controls and domain filtering.                      |
+| [SearXNG](/tools/searxng-search)                 | Self-hosted meta-search. No API key.                                                   |
+| [Tavily](/tools/tavily)                          | Structured results with depth and topic filters, plus `tavily_extract`.                |
+| [TinyFish](/tools/tinyfish)                      | Search without a key; use an API key for higher limits and page fetching.              |
+
+### Provider comparison
+
+<!-- openclaw-plugin-inventory:web-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve web search, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer web providers` to see providers on this host.
+
+| Provider id      | Plugin                                      | Availability                                                     |
+| ---------------- | ------------------------------------------- | ---------------------------------------------------------------- |
+| `brave`          | [brave](/plugins/reference/brave)           | [Install separately](/plugins/reference/brave#distribution)      |
+| `clawrouter`     | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                             |
+| `codex`          | [codex](/plugins/reference/codex)           | [Install separately](/plugins/reference/codex#distribution)      |
+| `deepseek`       | [deepseek](/plugins/reference/deepseek)     | [Install separately](/plugins/reference/deepseek#distribution)   |
+| `duckduckgo`     | [duckduckgo](/plugins/reference/duckduckgo) | [Install separately](/plugins/reference/duckduckgo#distribution) |
+| `exa`            | [exa](/plugins/reference/exa)               | [Install separately](/plugins/reference/exa#distribution)        |
+| `firecrawl`      | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
+| `firecrawl-free` | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
+| `gemini`         | [google](/plugins/reference/google)         | Included in OpenClaw                                             |
+| `grok`           | [xai](/plugins/reference/xai)               | Included in OpenClaw                                             |
+| `kimi`           | [moonshot](/plugins/reference/moonshot)     | [Install separately](/plugins/reference/moonshot#distribution)   |
+| `minimax`        | [minimax](/plugins/reference/minimax)       | Included in OpenClaw                                             |
+| `ollama`         | [ollama](/plugins/reference/ollama)         | Included in OpenClaw                                             |
+| `parallel`       | [parallel](/tools/parallel-search)          | [Install separately](/tools/parallel-search)                     |
+| `parallel-free`  | [parallel](/tools/parallel-search)          | [Install separately](/tools/parallel-search)                     |
+| `perplexity`     | [perplexity](/plugins/reference/perplexity) | [Install separately](/plugins/reference/perplexity#distribution) |
+| `searxng`        | [searxng](/plugins/reference/searxng)       | [Install separately](/plugins/reference/searxng#distribution)    |
+| `tavily`         | [tavily](/plugins/reference/tavily)         | [Install separately](/plugins/reference/tavily#distribution)     |
+
+<!-- openclaw-plugin-inventory:web-end -->
+
+## Result shape
+
+`web_search` returns exactly one of these shapes for every provider:
+
+```typescript
+type WebSearchOutput =
+  | {
+      kind: "error";
+      provider: string;
+      error: "provider_error";
+      message: string;
+      docs?: string;
     }
-  }
-}
+  | {
+      kind: "results";
+      provider: string;
+      query: string;
+      count: number;
+      tookMs?: number;
+      results: Array<{
+        title: string;
+        url: string;
+        snippet?: string;
+        published?: string;
+        siteName?: string;
+      }>;
+      externalContent: {
+        untrusted: true;
+        source: "web_search";
+        wrapped: true;
+        provider: string;
+      };
+      cached?: true;
+    }
+  | {
+      kind: "answer";
+      provider: string;
+      query: string;
+      tookMs?: number;
+      content: string;
+      citations?: Array<{ url: string; title?: string }>;
+      externalContent: {
+        untrusted: true;
+        source: "web_search";
+        wrapped: true;
+        provider: string;
+      };
+      cached?: true;
+    }
+  | {
+      kind: "raw";
+      provider: string;
+      data: unknown;
+    };
 ```
 
-Example: switch to Perplexity Sonar (direct API):
+`raw` is used for external plugins with another format.
+Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
+you need them.
 
-```json5
-{
-  tools: {
-    web: {
-      search: {
-        provider: "perplexity",
-        perplexity: {
-          apiKey: "pplx-...",
-          baseUrl: "https://api.perplexity.ai",
-          model: "perplexity/sonar-pro"
-        }
-      }
-    }
-  }
-}
-```
+Provider text is marked as untrusted external content. Results share a 20,000-character budget;
+cut output sets `truncated: true`.
 
-## Getting a Brave API key
+If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
+sign-in expires, send `/login <id>` from a private chat or Control UI session, or run
+`openclaw models auth login --provider <id>`.
 
-1) Create a Brave Search API account at https://brave.com/search/api/
-2) In the dashboard, choose the **Data for Search** plan (not “Data for AI”) and generate an API key.
-3) Run `openclaw configure --section web` to store the key in config (recommended), or set `BRAVE_API_KEY` in your environment.
+## Auto-detection
 
-Brave provides a free tier plus paid plans; check the Brave API portal for the
-current limits and pricing.
+Auto-detection runs only when the turn's runtime has no native search and
+`tools.web.search.provider` is unset. OpenClaw uses the first provider in this order whose credential
+or endpoint is configured.
 
-### Where to set the key (recommended)
+| Order | Provider       | Env var                                                                                        | Config key                                                                                                                                   |
+| ----- | -------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 10    | Brave          | `BRAVE_API_KEY`                                                                                | `plugins.entries.brave.config.webSearch.apiKey`                                                                                              |
+| 15    | MiniMax Search | `MINIMAX_CODE_PLAN_KEY`, `MINIMAX_CODING_API_KEY`, `MINIMAX_OAUTH_TOKEN`, or `MINIMAX_API_KEY` | `plugins.entries.minimax.config.webSearch.apiKey`                                                                                            |
+| 20    | Gemini         | `GEMINI_API_KEY`                                                                               | `plugins.entries.google.config.webSearch.apiKey`, `models.providers.google.apiKey`, or a configured Google account                           |
+| 30    | Grok           | `XAI_API_KEY`                                                                                  | xAI OAuth or `plugins.entries.xai.config.webSearch.apiKey`                                                                                   |
+| 40    | Kimi           | `KIMI_API_KEY` or `MOONSHOT_API_KEY`                                                           | `plugins.entries.moonshot.config.webSearch.apiKey`                                                                                           |
+| 50    | Perplexity     | `PERPLEXITY_API_KEY` or `OPENROUTER_API_KEY`                                                   | `plugins.entries.perplexity.config.webSearch.apiKey`                                                                                         |
+| 60    | Firecrawl      | `FIRECRAWL_API_KEY`                                                                            | `plugins.entries.firecrawl.config.webSearch.apiKey`                                                                                          |
+| 65    | Exa            | `EXA_API_KEY`                                                                                  | `plugins.entries.exa.config.webSearch.apiKey`; optional `plugins.entries.exa.config.webSearch.baseUrl`                                       |
+| 70    | Tavily         | `TAVILY_API_KEY`                                                                               | `plugins.entries.tavily.config.webSearch.apiKey`                                                                                             |
+| 75    | Parallel       | `PARALLEL_API_KEY`                                                                             | `plugins.entries.parallel.config.webSearch.apiKey`; optional `plugins.entries.parallel.config.webSearch.baseUrl`                             |
+| 80    | DeepSeek       | `DEEPSEEK_API_KEY`                                                                             | `plugins.entries.deepseek.config.webSearch.apiKey`, or `models.providers.deepseek.apiKey` when that provider uses `https://api.deepseek.com` |
+| 200   | SearXNG        | `SEARXNG_BASE_URL`                                                                             | `plugins.entries.searxng.config.webSearch.baseUrl`                                                                                           |
 
-**Recommended:** run `openclaw configure --section web`. It stores the key in
-`~/.openclaw/openclaw.json` under `tools.web.search.apiKey`.
+If an auto-detected provider fails, OpenClaw tries the next one and, if all fail, reports the first
+error. An explicitly selected provider never falls back.
 
-**Environment alternative:** set `BRAVE_API_KEY` in the Gateway process
-environment. For a gateway install, put it in `~/.openclaw/.env` (or your
-service environment). See [Env vars](/help/faq#how-does-openclaw-load-environment-variables).
+**Parallel Search (Free)**, **DuckDuckGo**, **Ollama Web Search**, and **Codex Hosted Search** never win
+auto-detection; select them with `tools.web.search.provider` or `openclaw configure --section web`.
 
-## Using Perplexity (direct or via OpenRouter)
+<Note>
+  Provider key fields support SecretRef objects. In auto-detect mode, only the selected provider's
+  SecretRef is resolved.
+</Note>
 
-Perplexity Sonar models have built-in web search capabilities and return AI-synthesized
-answers with citations. You can use them via OpenRouter (no credit card required - supports
-crypto/prepaid).
+## Native Anthropic web search
 
-### Getting an OpenRouter API key
+Claude models using the direct Anthropic Messages API (provider `anthropic`, API `anthropic-messages`)
+use Anthropic's hosted `web_search` automatically. No separate search-provider key is needed;
+Anthropic charges per search on its API. If a search fee is not included in the reported cost,
+OpenClaw marks the token-cost estimate as partial. If your organization disables web search in
+Claude Console, ordinary chat can still answer without hosted search.
+This applies to Anthropic's official API endpoint, not compatible proxies, Bedrock, or Vertex.
+[ClawRouter Claude routes](/providers/clawrouter#hosted-web-search) use hosted search only when the
+catalog for your key includes it on the selected Messages route.
 
-1) Create an account at https://openrouter.ai/
-2) Add credits (supports crypto, prepaid, or credit card)
-3) Generate an API key in your account settings
+Set `tools.web.search.provider` to a managed provider such as `brave` to use it instead.
+Set `tools.web.search.enabled: false` or deny `web_search` in
+[tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove both options. Sandbox network
+settings do not disable hosted search: Anthropic runs the search on its servers.
 
-### Setting up Perplexity search
+## Native OpenAI web search
+
+Direct OpenAI Responses models (`api: "openai-responses"`, provider `openai`, no base URL or an official
+OpenAI API base URL) use OpenAI's hosted `web_search` automatically. It does not apply to
+OpenAI-compatible proxies or Azure routes. Set `tools.web.search.provider` (for example `brave`) to use
+managed search instead, or `tools.web.search.enabled: false` to disable both.
+
+Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) (for example
+`tools.deny: ["web_search"]`) also removes the hosted tool. Sandbox network settings such as
+`network: "none"` do not, because hosted search runs on OpenAI's servers. The hosted tool adds
+input tokens to each request, so deny it on agents that don't need it.
+
+## Native Codex web search
+
+The Codex app-server runtime uses Codex's hosted `web_search` automatically when web search is enabled and
+no managed provider is selected. Configure hosted search with
+`tools.web.search.openaiCodex.*`:
+
+| Key              | Effect                                                                                                                                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `false` opts out of Codex-hosted search; managed providers stay available. `true` also enables hosted search for `openai/*` models with `api: "openai-chatgpt-responses"`. |
+| `mode`           | `"cached"` (default) or `"live"`. Unrestricted app-server turns resolve `"cached"` to live access.                                                                         |
+| `allowedDomains` | Restricts hosted `web_search`, and `web_fetch` on turns with hosted search, to these domains. Also turns off automatic fallback to a managed provider.                     |
+| `contextSize`    | Search context size hint: `"low"`, `"medium"`, or `"high"`.                                                                                                                |
+| `userLocation`   | Approximate `country`, `region`, `city`, and `timezone`.                                                                                                                   |
+
+Set `tools.web.search.provider: "codex"` to use Codex Hosted Search from any parent model. This enables the
+`codex` plugin; authenticate first with `openclaw models auth login --provider openai`. Each call runs
+a short Codex turn and fails if Codex does not perform a hosted search.
 
 ```json5
 {
@@ -106,152 +263,246 @@ crypto/prepaid).
     web: {
       search: {
         enabled: true,
-        provider: "perplexity",
-        perplexity: {
-          // API key (optional if OPENROUTER_API_KEY or PERPLEXITY_API_KEY is set)
-          apiKey: "sk-or-v1-...",
-          // Base URL (key-aware default if omitted)
-          baseUrl: "https://openrouter.ai/api/v1",
-          // Model (defaults to perplexity/sonar-pro)
-          model: "perplexity/sonar-pro"
-        }
-      }
-    }
-  }
+        // Optional: use Codex Hosted Search from non-Codex parent models too.
+        provider: "codex",
+        openaiCodex: {
+          enabled: true,
+          mode: "cached",
+          allowedDomains: ["example.com"],
+          contextSize: "high",
+          userLocation: {
+            country: "US",
+            city: "New York",
+            timezone: "America/New_York",
+          },
+        },
+      },
+    },
+  },
 }
 ```
 
-**Environment alternative:** set `OPENROUTER_API_KEY` or `PERPLEXITY_API_KEY` in the Gateway
-environment. For a gateway install, put it in `~/.openclaw/.env`.
+## CLI harness search
 
-If no base URL is set, OpenClaw chooses a default based on the API key source:
+OpenClaw's Claude Code, Codex CLI, and Gemini CLI adapters keep native search unless
+`tools.web.search.provider` selects a managed provider, which is then offered through OpenClaw's MCP
+connection. To keep native search, omit the key; `"auto"` and `"openai"` are not valid provider IDs.
+`tools.web.search.enabled: false` disables search.
 
-- `PERPLEXITY_API_KEY` or `pplx-...` → `https://api.perplexity.ai`
-- `OPENROUTER_API_KEY` or `sk-or-...` → `https://openrouter.ai/api/v1`
-- Unknown key formats → OpenRouter (safe fallback)
+On Claude Code (`claude-cli`) turns, native `WebSearch` is billed to the Claude login and follows tool policy
+(`tools.deny: ["group:web"]` removes it). Set
+`plugins.entries.anthropic.config.managedNativeTools.default: []` to turn it off and restore auto-detection.
+Native `WebFetch` is unavailable; use `web_fetch`. See
+[CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
-### Available Perplexity models
+## Network safety
 
-| Model | Description | Best for |
-|-------|-------------|----------|
-| `perplexity/sonar` | Fast Q&A with web search | Quick lookups |
-| `perplexity/sonar-pro` (default) | Multi-step reasoning with web search | Complex questions |
-| `perplexity/sonar-reasoning-pro` | Chain-of-thought analysis | Deep research |
+Managed `web_search` calls block private, loopback, link-local, and metadata destinations. They still
+work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` behind such a proxy, see
+[Limits and safety](/tools/web-fetch#limits-and-safety). Codex Hosted Search uses Codex's own network access.
 
-## web_search
-
-Search the web using your configured provider.
-
-### Requirements
-
-- `tools.web.search.enabled` must not be `false` (default: enabled)
-- API key for your chosen provider:
-  - **Brave**: `BRAVE_API_KEY` or `tools.web.search.apiKey`
-  - **Perplexity**: `OPENROUTER_API_KEY`, `PERPLEXITY_API_KEY`, or `tools.web.search.perplexity.apiKey`
-
-### Config
+## Config
 
 ```json5
 {
   tools: {
     web: {
       search: {
-        enabled: true,
-        apiKey: "BRAVE_API_KEY_HERE", // optional if BRAVE_API_KEY is set
+        enabled: true, // default: true
+        provider: "brave", // or omit for auto-detection
         maxResults: 5,
         timeoutSeconds: 30,
-        cacheTtlMinutes: 15
-      }
-    }
-  }
+        cacheTtlMinutes: 15,
+      },
+    },
+  },
 }
 ```
 
-### Tool parameters
+| Key                                | Default     | Description                                                                                              |
+| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                              |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
 
-- `query` (required)
-- `count` (1–10; default from config)
-- `country` (optional): 2-letter country code for region-specific results (e.g., "DE", "US", "ALL"). If omitted, Brave chooses its default region.
-- `search_lang` (optional): ISO language code for search results (e.g., "de", "en", "fr")
-- `ui_lang` (optional): ISO language code for UI elements
-- `freshness` (optional, Brave only): filter by discovery time (`pd`, `pw`, `pm`, `py`, or `YYYY-MM-DDtoYYYY-MM-DD`)
+If startup warns that a configured provider's plugin is missing, reinstall it or run `openclaw doctor --fix`.
 
-**Examples:**
+- Provider settings (API keys, base URLs, modes) live under `plugins.entries.<plugin>.config.webSearch.*`.
+- Gemini can reuse `models.providers.google.apiKey` and `models.providers.google.baseUrl` (see [Gemini search](/tools/gemini-search)).
+- Grok can reuse an xAI OAuth profile from `openclaw models auth login --provider xai --method oauth`.
+- For Kimi, `plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored. Setup can also ask for the Moonshot region (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`). See [Kimi search](/tools/kimi-search).
+- `web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let OpenClaw auto-detect a [fetch provider](/tools/web-fetch).
+- Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
+
+### Storing API keys
+
+Run `openclaw configure --section web`, or set the key directly:
+
+<Tabs>
+  <Tab title="Config file">
+    ```json5
+    {
+      plugins: {
+        entries: {
+          brave: {
+            config: {
+              webSearch: {
+                apiKey: "YOUR_KEY", // pragma: allowlist secret
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Tab>
+  <Tab title="Environment variable">
+    Set the provider env var in the Gateway process environment. For a gateway
+    install, put it in `~/.openclaw/.env`. See [Env vars](/help/faq#env-vars-and-env-loading).
+
+    ```bash
+    export BRAVE_API_KEY="YOUR_KEY"
+    ```
+
+  </Tab>
+</Tabs>
+
+## Tool parameters
+
+| Parameter             | Description                                                        |
+| --------------------- | ------------------------------------------------------------------ |
+| `query`               | Search query (required)                                            |
+| `count`               | Results to return (1-10, default: 5)                               |
+| `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
+| `language`            | ISO 639-1 language code (e.g. "en", "de")                          |
+| `search_lang`         | Search-language code (Brave only)                                  |
+| `freshness`           | Time filter: `day`, `week`, `month`, or `year`                     |
+| `date_after`          | Results after this date (YYYY-MM-DD)                               |
+| `date_before`         | Results before this date (YYYY-MM-DD)                              |
+| `ui_lang`             | UI language code (Brave only)                                      |
+| `domain_filter`       | Domain allowlist/denylist array (Perplexity only)                  |
+| `max_tokens`          | Total content token budget, native Perplexity Search API only      |
+| `max_tokens_per_page` | Per-page extraction token limit, native Perplexity Search API only |
+
+Not all parameters work with all providers:
+
+- **Brave:** `llm-context` mode rejects `ui_lang`, and `date_before` also needs `date_after`.
+- **Gemini and Grok** return one synthesized answer; `count` has no effect. Gemini treats `day` freshness as a hint. Wider freshness values and explicit dates need a Gemini API key; a Google AI Ultra plan sign-in rejects them. See [Gemini search](/tools/gemini-search#supported-parameters).
+- **Perplexity** also returns one synthesized answer on the Sonar/OpenRouter path (`plugins.entries.perplexity.config.webSearch.baseUrl` / `model` or `OPENROUTER_API_KEY`), without `max_tokens` and `max_tokens_per_page`.
+- **SearXNG** accepts `http://` only for trusted private-network or loopback hosts; public endpoints must use `https://`.
+- **Firecrawl and Tavily** support only `query` and `count`; use their own tools for more.
+
+## x_search
+
+`x_search` queries X posts using xAI and returns AI-synthesized answers with citations. It supports keyword,
+semantic, and user search and thread fetch.
+
+<Warning>
+  `x_search` runs on xAI's servers. xAI bills $5 per 1,000 tool calls, plus the
+  model's input and output tokens.
+</Warning>
+
+### x_search config
+
+xAI credentials are always required. With `enabled` omitted, `x_search` is available when the active model
+provider is `xai`, or for another known provider when you signed in with Grok OAuth (using only your SuperGrok or
+X Premium subscription, never an API key). Set `plugins.entries.xai.config.xSearch.enabled` to `true` to use an
+xAI API key with a non-xAI model, or `false` to disable it everywhere.
+
+```json5
+{
+  plugins: {
+    entries: {
+      xai: {
+        config: {
+          xSearch: {
+            enabled: true, // API-key billing with a non-xAI model; Grok OAuth needs no opt-in
+            model: "grok-4.3",
+            baseUrl: "https://api.x.ai/v1", // optional, overrides webSearch.baseUrl
+            inlineCitations: false,
+            maxTurns: 2,
+            timeoutSeconds: 60,
+            cacheTtlMinutes: 15,
+          },
+          webSearch: {
+            apiKey: "xai-...", // optional if an xAI auth profile or XAI_API_KEY is set
+            baseUrl: "https://api.x.ai/v1", // optional shared xAI Responses base URL
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+The base URL is `xSearch.baseUrl`, then `webSearch.baseUrl`, then `https://api.x.ai/v1`. Set
+`plugins.entries.xai.config.xSearch.cacheTtlMinutes` to `0` to bypass the local cache. `openclaw doctor --fix` migrates legacy
+`tools.web.x_search.*` config.
+
+### x_search parameters
+
+| Parameter                    | Description                                            |
+| ---------------------------- | ------------------------------------------------------ |
+| `query`                      | Search query (required)                                |
+| `allowed_x_handles`          | Restrict results to at most 20 X handles               |
+| `excluded_x_handles`         | Exclude at most 20 X handles                           |
+| `from_date`                  | Only include posts on or after this date (YYYY-MM-DD)  |
+| `to_date`                    | Only include posts on or before this date (YYYY-MM-DD) |
+| `enable_image_understanding` | Let xAI inspect images attached to matching posts      |
+| `enable_video_understanding` | Let xAI inspect videos attached to matching posts      |
+
+`allowed_x_handles` and `excluded_x_handles` are mutually exclusive. Date bounds are inclusive UTC calendar days.
+
+### x_search example
 
 ```javascript
-// German-specific search
-await web_search({
-  query: "TV online schauen",
-  count: 10,
-  country: "DE",
-  search_lang: "de"
+await x_search({
+  query: "dinner recipes",
+  allowed_x_handles: ["nytfood"],
+  from_date: "2026-03-01",
 });
 
-// French search with French UI
-await web_search({
-  query: "actualités",
-  country: "FR",
-  search_lang: "fr",
-  ui_lang: "fr"
-});
-
-// Recent results (past week)
-await web_search({
-  query: "TMBG interview",
-  freshness: "pw"
+// Per-post stats (reposts, replies, bookmarks, views): use the exact status URL or status ID
+await x_search({
+  query: "https://x.com/huntharo/status/1905678901234567890",
 });
 ```
 
-## web_fetch
+## Examples
 
-Fetch a URL and extract readable content.
+```javascript
+// Date range
+await web_search({
+  query: "climate research",
+  date_after: "2024-01-01",
+  date_before: "2024-06-30",
+});
 
-### Requirements
+// Domain filtering (Perplexity only)
+await web_search({
+  query: "product reviews",
+  domain_filter: ["-reddit.com", "-pinterest.com"],
+});
+```
 
-- `tools.web.fetch.enabled` must not be `false` (default: enabled)
-- Optional Firecrawl fallback: set `tools.web.fetch.firecrawl.apiKey` or `FIRECRAWL_API_KEY`.
+## Tool profiles
 
-### Config
+With tool profiles or allowlists, add `web_search`, `x_search`, or `group:web`:
 
 ```json5
 {
   tools: {
-    web: {
-      fetch: {
-        enabled: true,
-        maxChars: 50000,
-        timeoutSeconds: 30,
-        cacheTtlMinutes: 15,
-        maxRedirects: 3,
-        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        readability: true,
-        firecrawl: {
-          enabled: true,
-          apiKey: "FIRECRAWL_API_KEY_HERE", // optional if FIRECRAWL_API_KEY is set
-          baseUrl: "https://api.firecrawl.dev",
-          onlyMainContent: true,
-          maxAgeMs: 86400000, // ms (1 day)
-          timeoutSeconds: 60
-        }
-      }
-    }
-  }
+    allow: ["web_search", "x_search"],
+    // or: allow: ["group:web"]  (includes web_search, x_search, and web_fetch)
+  },
 }
 ```
 
-### Tool parameters
+## Related
 
-- `url` (required, http/https only)
-- `extractMode` (`markdown` | `text`)
-- `maxChars` (truncate long pages)
-
-Notes:
-- `web_fetch` uses Readability (main-content extraction) first, then Firecrawl (if configured). If both fail, the tool returns an error.
-- Firecrawl requests use bot-circumvention mode and cache results by default.
-- `web_fetch` sends a Chrome-like User-Agent and `Accept-Language` by default; override `userAgent` if needed.
-- `web_fetch` blocks private/internal hostnames and re-checks redirects (limit with `maxRedirects`).
-- `web_fetch` is best-effort extraction; some sites will need the browser tool.
-- See [Firecrawl](/tools/firecrawl) for key setup and service details.
-- Responses are cached (default 15 minutes) to reduce repeated fetches.
-- If you use tool profiles/allowlists, add `web_search`/`web_fetch` or `group:web`.
-- If the Brave key is missing, `web_search` returns a short setup hint with a docs link.
+- [Web Fetch](/tools/web-fetch) -- fetch a URL and extract readable content
+- [Web Browser](/tools/browser) -- full browser automation for JS-heavy sites
+- [Grok Search](/tools/grok-search) -- Grok as the `web_search` provider
+- [Ollama Web Search](/tools/ollama-search) -- key-free web search through your Ollama host
+- [Moonshot AI](/providers/moonshot) -- Kimi as the `web_search` provider

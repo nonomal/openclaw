@@ -1,124 +1,86 @@
 ---
-summary: "Date and time handling across envelopes, prompts, tools, and connectors"
+summary: "Which time zone OpenClaw uses for messages, prompts, reminders, and tools"
 read_when:
   - You are changing how timestamps are shown to the model or users
   - You are debugging time formatting in messages or system prompt output
+title: "Date and time"
 ---
 
-# Date & Time
+OpenClaw uses the **user timezone** for message timestamps, system events, and the date it gives the agent. Set it with `agents.defaults.userTimezone`. When unset, OpenClaw uses the host timezone.
 
-OpenClaw defaults to **host-local time for transport timestamps** and **user timezone only in the system prompt**.
-Provider timestamps are preserved so tools keep their native semantics (current time is available via `session_status`).
+When the agent needs the exact current time, it runs the `session_status` tool if available.
 
-## Message envelopes (local by default)
+<a id="configure-user-timezone" />
 
-Inbound messages are wrapped with a timestamp (minute precision):
-
-```
-[Provider ... 2026-01-05 16:26 PST] message text
-```
-
-This envelope timestamp is **host-local by default**, regardless of the provider timezone.
-
-You can override this behavior:
-
-```json5
-{
-  agents: {
-    defaults: {
-      envelopeTimezone: "local", // "utc" | "local" | "user" | IANA timezone
-      envelopeTimestamp: "on", // "on" | "off"
-      envelopeElapsed: "on" // "on" | "off"
-    }
-  }
-}
-```
-
-- `envelopeTimezone: "utc"` uses UTC.
-- `envelopeTimezone: "local"` uses the host timezone.
-- `envelopeTimezone: "user"` uses `agents.defaults.userTimezone` (falls back to host timezone).
-- Use an explicit IANA timezone (e.g., `"America/Chicago"`) for a fixed zone.
-- `envelopeTimestamp: "off"` removes absolute timestamps from envelope headers.
-- `envelopeElapsed: "off"` removes elapsed time suffixes (the `+2m` style).
-
-### Examples
-
-**Local (default):**
-
-```
-[WhatsApp +1555 2026-01-18 00:19 PST] hello
-```
-
-**User timezone:**
-
-```
-[WhatsApp +1555 2026-01-18 00:19 CST] hello
-```
-
-**Elapsed time enabled:**
-
-```
-[WhatsApp +1555 +30s 2026-01-18T05:19Z] follow-up
-```
-
-## System prompt: Current Date & Time
-
-If the user timezone is known, the system prompt includes a dedicated
-**Current Date & Time** section with the **time zone only** (no clock/time format)
-to keep prompt caching stable:
-
-```
-Time zone: America/Chicago
-```
-
-When the agent needs the current time, use the `session_status` tool; the status
-card includes a timestamp line.
-
-## System event lines (local by default)
-
-Queued system events inserted into agent context are prefixed with a timestamp using the
-same timezone selection as message envelopes (default: host-local).
-
-```
-System: [2026-01-12 12:19:17 PST] Model switched.
-```
-
-### Configure user timezone + format
+## Set the user timezone
 
 ```json5
 {
   agents: {
     defaults: {
       userTimezone: "America/Chicago",
-      timeFormat: "auto" // auto | 12 | 24
-    }
-  }
+    },
+  },
 }
 ```
 
-- `userTimezone` sets the **user-local timezone** for prompt context.
-- `timeFormat` controls **12h/24h display** in the prompt. `auto` follows OS prefs.
+Use an IANA timezone such as `America/Chicago`, `Europe/Vienna`, or `Asia/Tokyo`.
 
-## Time format detection (auto)
+## Reminders in shared chats
 
-When `timeFormat: "auto"`, OpenClaw inspects the OS preference (macOS/Windows)
-and falls back to locale formatting. The detected value is **cached per process**
-to avoid repeated system calls.
+In a group, channel, or shared webchat, "tomorrow at nine" means the sender's local time. Web browsers and Microsoft Teams can report the sender's zone. If it is unknown, the agent asks. A solo chat uses the user timezone. A zone you name in the message always wins.
 
-## Tool payloads + connectors (raw provider time + normalized fields)
+## Message envelopes (local by default)
+
+Inbound messages reach the agent with a weekday and a timestamp:
+
+```
+[WhatsApp +1555 Mon 2026-01-05 16:26:34 PST] message text
+```
+
+In a shared chat, a message uses the sender's zone when it is known. A follow-up can also show the time since the previous message:
+
+```
+[WhatsApp +1555 +30s Sun 2026-01-18 00:20:12 CST] follow-up
+```
+
+<a id="examples" />
+
+<a id="system-prompt-temporal-context" />
+
+## Runtime context: date and time zone
+
+Each turn tells the agent the date and time zone, but not the time:
+
+```
+Current date: 2026-01-05
+Time zone: America/Chicago
+```
+
+In a shared chat, this is the sender's date and zone when the message arrived.
+
+## System event lines (local by default)
+
+System events in the agent's context use the user timezone:
+
+```
+System: [2026-01-12 12:19:17 PST] Model switched.
+```
+
+## Time format detection
+
+Displayed times follow the 12-hour or 24-hour setting of the operating system on macOS and Windows. Elsewhere, they follow the locale. Restart OpenClaw after changing the setting.
+
+<a id="tool-payloads-+-connectors-raw-provider-time-+-normalized-fields" />
+
+## Tool payloads + channel plugins (raw provider time + normalized fields)
 
 Channel tools return **provider-native timestamps** and add normalized fields for consistency:
 
 - `timestampMs`: epoch milliseconds (UTC)
 - `timestampUtc`: ISO 8601 UTC string
 
-Raw provider fields are preserved so nothing is lost.
-
-- Slack: epoch-like strings from the API
-- Discord: UTC ISO timestamps
-- Telegram/WhatsApp: provider-specific numeric/ISO timestamps
-
-If you need local time, convert it downstream using the known timezone.
+The provider's own timestamp fields are kept as they are, and their format differs between channels. Convert `timestampUtc` when you need local time.
 
 ## Related docs
 

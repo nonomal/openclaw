@@ -1,290 +1,212 @@
 ---
-summary: "CLI reference for `openclaw hooks` (agent hooks)"
+summary: "List, inspect, enable, and install internal hooks with `openclaw hooks`"
 read_when:
-  - You want to manage agent hooks
-  - You want to install or update hooks
+  - You want to inspect internal hooks on a local or remote Gateway
+  - You want to enable or disable a hook in local config
+  - You need hook command flags or JSON report fields
+title: "Hooks CLI"
+doc-schema-version: 1
 ---
 
 # `openclaw hooks`
 
-Manage agent hooks (event-driven automations for commands like `/new`, `/reset`, and gateway startup).
+Inspect and configure [internal hooks](/automation/hooks), which run on command,
+message, session, and Gateway events. For HTTP webhooks, see
+[Webhooks](/automation/cron-jobs#webhooks). For hooks in plugin code, see
+[Plugin hooks](/plugins/hooks).
 
-Related:
-- Hooks: [Hooks](/hooks)
-- Plugin hooks: [Plugins](/plugin#plugin-hooks)
+## Target and scope
 
-## List All Hooks
+`list`, `info`, and `check` ask the selected Gateway. A remote Gateway, or one set with `OPENCLAW_GATEWAY_URL`, that cannot
+be reached is an error. An unreachable local Gateway falls back to the hooks on this
+computer.
+
+`enable`, `disable`, `install`, and `update` always change this computer. To change
+a remote Gateway, run them on its host.
+
+With several agents, use `--agent <id>` to choose the workspace to inspect. It does
+not limit a hook to that agent. See
+[Local, remote, and agent scope](/automation/hooks#local-remote-and-agent-scope).
+
+Changes take effect immediately in the default `hybrid`
+[reload mode](/gateway/configuration#reload-modes). With `off`, restart the Gateway.
+Always restart after you edit hook files or update hook code.
+
+## List hooks
 
 ```bash
 openclaw hooks list
+openclaw hooks list --eligible --verbose
 ```
 
-List all discovered hooks from workspace, managed, and bundled directories.
+`openclaw hooks` alone does the same.
 
-**Options:**
-- `--eligible`: Show only eligible hooks (requirements met)
-- `--json`: Output as JSON
-- `-v, --verbose`: Show detailed information including missing requirements
+| Option          | Meaning                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| `--agent <id>`  | Workspace to inspect.                                                                     |
+| `--eligible`    | Only hooks that are enabled, have their requirements met, and declare at least one event. |
+| `--json`        | Print JSON.                                                                               |
+| `-v, --verbose` | Add a Missing column.                                                                     |
 
-**Example output:**
+<Note>
+`ready` means that a hook can load, not that it runs. A bundled hook can be ready while internal hooks are turned off. Enable the hook and [check that it does its job](/automation/hooks#quick-start).
+</Note>
 
-```
-Hooks (4/4 ready)
+If two hooks have the same name, see
+[Hook discovery](/automation/hooks/configuration#hook-discovery).
 
-Ready:
-  🚀 boot-md ✓ - Run BOOT.md on gateway startup
-  📝 command-logger ✓ - Log all command events to a centralized audit file
-  💾 session-memory ✓ - Save session context to memory when /new command is issued
-  😈 soul-evil ✓ - Swap injected SOUL content during a purge window or by random chance
-```
+### List JSON
 
-**Example (verbose):**
+The root object contains `workspaceDir`, `managedHooksDir`, and `hooks`. Each hook
+has:
+
+| Fields                                                                              | Meaning                                                                                                       |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `name`, `description`, `source`, `pluginId`, `emoji`, `homepage`, `managedByPlugin` | Identity.                                                                                                     |
+| `enabledByConfig`, `requirementsSatisfied`, `loadable`                              | Status. `eligible` equals `loadable`; `disabled` is the opposite of `enabledByConfig`.                        |
+| `blockedReason`                                                                     | `disabled in config`, `workspace hook (disabled by default)`, `missing requirements`, or `no events defined`. |
+| `events`, `unknownEvents`                                                           | Declared events. Unknown events are a warning only.                                                           |
+| `missing`                                                                           | Missing `bins`, `anyBins`, `env`, `config`, and `os`.                                                         |
+
+## Get hook info
 
 ```bash
-openclaw hooks list --verbose
+openclaw hooks info <name> [--agent <id>] [--json]
 ```
 
-Shows missing requirements for ineligible hooks.
+Shows the hook's files, events, requirements, and why it is blocked. `<name>` can
+be the hook name or its `hookKey`. If the name is missing or matches several hooks,
+the command exits with code 1 and lists the candidates.
 
-**Example (JSON):**
+JSON adds `filePath`, `baseDir`, `handlerPath`, `hookKey`, `always`, `requirements`,
+`configChecks` (`path`, `satisfied`), and `install` (`id`, `kind`, `label`, `bins`).
+
+## Check eligibility
 
 ```bash
-openclaw hooks list --json
+openclaw hooks check [--agent <id>] [--json]
 ```
 
-Returns structured JSON for programmatic use.
+Counts ready and blocked hooks and gives the reasons. The exit code is `0` even
+when hooks are blocked, so scripts must read the JSON: `total`, `eligible`,
+`notEligible`, and `hooks` with an `eligible` list and a `notEligible` list of
+`{ name, blockedReason?, missing }`.
 
-## Get Hook Information
+## Enable a hook
 
 ```bash
-openclaw hooks info <name>
+openclaw hooks enable <name> [--agent <id>] [--json]
 ```
 
-Show detailed information about a specific hook.
+Turns on internal hooks and this hook in the local config
+(`hooks.internal.enabled` and `hooks.internal.entries.<hookKey>.enabled`). The
+setting applies to every agent, even with `--agent`.
 
-**Arguments:**
-- `<name>`: Hook name (e.g., `session-memory`)
+It fails when the hook is missing, belongs to a plugin, or has unmet requirements.
+Enabling a named hook can limit which other hooks load; see
+[Configuration](/automation/hooks/configuration#configuration).
 
-**Options:**
-- `--json`: Output as JSON
+If the hook cannot load, the Gateway keeps the previous hooks. Check its logs.
+`boot-md` first runs at the next Gateway start.
 
-**Example:**
+## Disable a hook
 
 ```bash
-openclaw hooks info session-memory
+openclaw hooks disable <name> [--agent <id>] [--json]
 ```
 
-**Output:**
+Turns the hook off in the config. Its files stay. For a hook that belongs to a
+plugin, disable the plugin with [`openclaw plugins`](/cli/plugins).
 
-```
-💾 session-memory ✓ Ready
+## Install and update hook packs
 
-Save session context to memory when /new command is issued
-
-Details:
-  Source: openclaw-bundled
-  Path: /path/to/openclaw/hooks/bundled/session-memory/HOOK.md
-  Handler: /path/to/openclaw/hooks/bundled/session-memory/handler.ts
-  Homepage: https://docs.openclaw.ai/hooks#session-memory
-  Events: command:new
-
-Requirements:
-  Config: ✓ workspace.dir
-```
-
-## Check Hooks Eligibility
+Hook packs install like plugins:
 
 ```bash
-openclaw hooks check
+openclaw plugins install npm:<package>
+openclaw plugins install npm:<package>@<version> --pin
+openclaw plugins install ./my-hook-pack
+openclaw plugins install ./my-hook-pack.tgz
+
+openclaw plugins update <id> --dry-run
+openclaw plugins update <id>
 ```
 
-Show summary of hook eligibility status (how many are ready vs. not ready).
+A pack lists its hook directories in `package.json` under `openclaw.hooks`. A local
+directory with one `HOOK.md` and handler also works. Archives can be `.zip`, `.tgz`,
+`.tar.gz`, or `.tar`.
 
-**Options:**
-- `--json`: Output as JSON
+OpenClaw copies the pack to `<stateDir>/hooks/<id>` and enables its hooks, which can
+start immediately.
 
-**Example output:**
+npm specs are a package name with an optional exact version or tag. Prereleases need
+an explicit version or a tag such as `@beta`. For other sources, see
+[`openclaw plugins`](/cli/plugins).
 
-```
-Hooks Status
+### Install options and trust
 
-Total hooks: 4
-Ready: 4
-Not ready: 0
-```
+| Option                                 | Effect                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `-l, --link`                           | Load the hook or pack from your directory instead of copying it.                         |
+| `--pin`                                | Record the exact npm version.                                                            |
+| `--force`                              | Trust a source outside ClawHub without a prompt, and replace an existing install.        |
+| `--acknowledge-install-policy-warning` | Accept a `security.installPolicy` warning without a prompt. Blocked installs still stop. |
 
-## Enable a Hook
+Outside ClawHub, the install asks you to confirm that you trust the source. In a
+noninteractive shell, `--force` is required. There is no `--yes` flag.
+
+<Warning>
+Hooks run as trusted code. Installing without npm scripts does not sandbox them. Install or link only code that you have reviewed.
+</Warning>
+
+With `--link`, a pack loads only the directories listed in `openclaw.hooks`, and
+they must be inside the pack. After you edit a linked hook, restart the Gateway.
+
+### Update behavior
+
+- Only npm installs are updated. Local paths and archives are not.
+- `--dry-run` shows what would change.
+- `--all` updates **both plugins and hook packs**.
+- If the download does not match the recorded integrity hash, the update asks you to
+  confirm in the terminal. No flag skips this prompt.
+
+### Deprecated aliases
+
+`openclaw hooks install` and `openclaw hooks update` print a warning and run the
+`plugins` commands:
 
 ```bash
-openclaw hooks enable <name>
+openclaw hooks install <path-or-spec> [-l|--link] [--pin] [--force] [--acknowledge-install-policy-warning]
+openclaw hooks update [id] [--all] [--dry-run] [--acknowledge-install-policy-warning]
 ```
 
-Enable a specific hook by adding it to your config (`~/.openclaw/config.json`).
+## Bundled hooks
 
-**Note:** Hooks managed by plugins show `plugin:<id>` in `openclaw hooks list` and
-can’t be enabled/disabled here. Enable/disable the plugin instead.
+OpenClaw includes `boot-md`, `bootstrap-extra-files`, `command-logger`,
+`compaction-notifier`, and `session-memory`. See
+[Bundled hooks](/automation/hooks/bundled-hooks).
 
-**Arguments:**
-- `<name>`: Hook name (e.g., `session-memory`)
+### command-logger log file
 
-**Example:**
+On the Gateway host, with the default state directory:
 
 ```bash
-openclaw hooks enable session-memory
-```
-
-**Output:**
-
-```
-✓ Enabled hook: 💾 session-memory
-```
-
-**What it does:**
-- Checks if hook exists and is eligible
-- Updates `hooks.internal.entries.<name>.enabled = true` in your config
-- Saves config to disk
-
-**After enabling:**
-- Restart the gateway so hooks reload (menu bar app restart on macOS, or restart your gateway process in dev).
-
-## Disable a Hook
-
-```bash
-openclaw hooks disable <name>
-```
-
-Disable a specific hook by updating your config.
-
-**Arguments:**
-- `<name>`: Hook name (e.g., `command-logger`)
-
-**Example:**
-
-```bash
-openclaw hooks disable command-logger
-```
-
-**Output:**
-
-```
-⏸ Disabled hook: 📝 command-logger
-```
-
-**After disabling:**
-- Restart the gateway so hooks reload
-
-## Install Hooks
-
-```bash
-openclaw hooks install <path-or-spec>
-```
-
-Install a hook pack from a local folder/archive or npm.
-
-**What it does:**
-- Copies the hook pack into `~/.openclaw/hooks/<id>`
-- Enables the installed hooks in `hooks.internal.entries.*`
-- Records the install under `hooks.internal.installs`
-
-**Options:**
-- `-l, --link`: Link a local directory instead of copying (adds it to `hooks.internal.load.extraDirs`)
-
-**Supported archives:** `.zip`, `.tgz`, `.tar.gz`, `.tar`
-
-**Examples:**
-
-```bash
-# Local directory
-openclaw hooks install ./my-hook-pack
-
-# Local archive
-openclaw hooks install ./my-hook-pack.zip
-
-# NPM package
-openclaw hooks install @openclaw/my-hook-pack
-
-# Link a local directory without copying
-openclaw hooks install -l ./my-hook-pack
-```
-
-## Update Hooks
-
-```bash
-openclaw hooks update <id>
-openclaw hooks update --all
-```
-
-Update installed hook packs (npm installs only).
-
-**Options:**
-- `--all`: Update all tracked hook packs
-- `--dry-run`: Show what would change without writing
-
-## Bundled Hooks
-
-### session-memory
-
-Saves session context to memory when you issue `/new`.
-
-**Enable:**
-
-```bash
-openclaw hooks enable session-memory
-```
-
-**Output:** `~/.openclaw/workspace/memory/YYYY-MM-DD-slug.md`
-
-**See:** [session-memory documentation](/hooks#session-memory)
-
-### command-logger
-
-Logs all command events to a centralized audit file.
-
-**Enable:**
-
-```bash
-openclaw hooks enable command-logger
-```
-
-**Output:** `~/.openclaw/logs/commands.log`
-
-**View logs:**
-
-```bash
-# Recent commands
 tail -n 20 ~/.openclaw/logs/commands.log
-
-# Pretty-print
-cat ~/.openclaw/logs/commands.log | jq .
-
-# Filter by action
-grep '"action":"new"' ~/.openclaw/logs/commands.log | jq .
+jq 'select(.action == "new")' ~/.openclaw/logs/commands.log
 ```
 
-**See:** [command-logger documentation](/hooks#command-logger)
+The log contains session and sender identifiers and is not rotated. Protect it and
+set up rotation.
 
-### soul-evil
+## Notes
 
-Swaps injected `SOUL.md` content with `SOUL_EVIL.md` during a purge window or by random chance.
+With `--json`, `enable` and `disable` print `name`, `hookKey`, and `enabled` after saving the setting.
 
-**Enable:**
+With `--json`, failures use the [CLI JSON failure envelope](/cli#json-failures).
 
-```bash
-openclaw hooks enable soul-evil
-```
+## Related
 
-**See:** [SOUL Evil Hook](/hooks/soul-evil)
-
-### boot-md
-
-Runs `BOOT.md` when the gateway starts (after channels start).
-
-**Events**: `gateway:startup`
-
-**Enable**:
-
-```bash
-openclaw hooks enable boot-md
-```
-
-**See:** [boot-md documentation](/hooks#boot-md)
+- [CLI reference](/cli)
+- [Automation hooks](/automation/hooks)
+- [Plugin hooks](/plugins/hooks)
+- [Plugins CLI](/cli/plugins)

@@ -1,297 +1,140 @@
 ---
-summary: "Heartbeat polling messages and notification rules"
+doc-schema-version: 1
+summary: "Move old heartbeat monitors to ordinary automation jobs"
 read_when:
-  - Adjusting heartbeat cadence or messaging
-  - Deciding between heartbeat and cron for scheduled tasks
+  - Upgrading an installation with heartbeat configuration or HEARTBEAT.md
+  - Finding the automation that replaced an agent's heartbeat monitor
+  - Updating an integration that uses legacy heartbeat commands or events
+title: "Heartbeat migration"
+sidebarTitle: "Heartbeat migration"
 ---
-# Heartbeat (Gateway)
 
-> **Heartbeat vs Cron?** See [Cron vs Heartbeat](/automation/cron-vs-heartbeat) for guidance on when to use each.
+Periodic check-ins are ordinary [automation jobs](/automation/cron-jobs). If you used heartbeats before, Doctor converts each one into a job that you can edit, disable, or delete.
 
-Heartbeat runs **periodic agent turns** in the main session so the model can
-surface anything that needs attention without spamming you.
+<a id="quick-start-beginner" />
+<a id="config" />
+<a id="scope-and-precedence" />
 
-## Quick start (beginner)
+## Upgrade an existing monitor
 
-1. Leave heartbeats enabled (default is `30m`, or `1h` for Anthropic OAuth/setup-token) or set your own cadence.
-2. Create a tiny `HEARTBEAT.md` checklist in the agent workspace (optional but recommended).
-3. Decide where heartbeat messages should go (`target: "last"` is the default).
-4. Optional: enable heartbeat reasoning delivery for transparency.
-5. Optional: restrict heartbeats to active hours (local time).
+<Warning>
+This upgrade changes the database, so an older Gateway cannot use it afterward. Keep a verified backup. To roll back, restore the backup into a separate state directory. See [Database schemas](/reference/database-schemas).
+</Warning>
 
-Example config:
-
-```json5
-{
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        target: "last",
-        // activeHours: { start: "08:00", end: "24:00" },
-        // includeReasoning: true, // optional: send separate `Reasoning:` message too
-      }
-    }
-  }
-}
+```bash
+openclaw doctor --fix
+openclaw automations list --all
 ```
 
-## Defaults
+Doctor converts `heartbeat` settings, `HEARTBEAT.md`, and heartbeat tasks written by releases from July 2026 or later. It keeps each job's schedule, history, and disabled state, then removes the old settings. Restarts and later Doctor runs do not undo your edits or bring back a job you deleted.
 
-- Interval: `30m` (or `1h` when Anthropic OAuth/setup-token is the detected auth mode). Set `agents.defaults.heartbeat.every` or per-agent `agents.list[].heartbeat.every`; use `0m` to disable.
-- Prompt body (configurable via `agents.defaults.heartbeat.prompt`):
-  `Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.`
-- The heartbeat prompt is sent **verbatim** as the user message. The system
-  prompt includes a “Heartbeat” section and the run is flagged internally.
-- Active hours (`heartbeat.activeHours`) are checked in the configured timezone.
-  Outside the window, heartbeats are skipped until the next tick inside the window.
+Check these after the upgrade:
 
-## What the heartbeat prompt is for
+- **Delivery**: an update can be sent more than once, and a job without a delivery target still runs. Review the delivery settings if you relied on the old behavior.
+- **Model**: if a heartbeat used a model outside the agent's `modelPolicy.allow`, Doctor removes the override and names the job. Pick an allowed model, or add the one you want to the allowlist.
+- **`HEARTBEAT.md`**: OpenClaw does not read this file. Doctor saves a copy under `backups/heartbeat-migration/` in the state directory. If the job already has different notes, Doctor keeps both and tells you. Copy what you want into the job.
+- **Blocked conversion**: Doctor names the setting or `tasks:` block it could not convert, and `openclaw doctor --lint` reports `heartbeat-file-migration-blocked`. Fix it and rerun Doctor. Do not delete it by hand.
 
-The default prompt is intentionally broad:
-- **Background tasks**: “Consider outstanding tasks” nudges the agent to review
-  follow-ups (inbox, calendar, reminders, queued work) and surface anything urgent.
-- **Human check-in**: “Checkup sometimes on your human during day time” nudges an
-  occasional lightweight “anything you need?” message, but avoids night-time spam
-  by using your configured local timezone (see [/concepts/timezone](/concepts/timezone)).
+<a id="defaults" />
+<a id="what-the-heartbeat-prompt-is-for" />
+<a id="per-agent-heartbeats" />
+<a id="active-hours-example" />
+<a id="247-setup" />
+<a id="multi-account-example" />
+<a id="field-notes" />
+<a id="delivery-behavior" />
+<a id="visibility-controls" />
+<a id="what-each-flag-does" />
+<a id="per-channel-vs-per-account-examples" />
+<a id="common-patterns" />
 
-If you want a heartbeat to do something very specific (e.g. “check Gmail PubSub
-stats” or “verify gateway health”), set `agents.defaults.heartbeat.prompt` (or
-`agents.list[].heartbeat.prompt`) to a custom body (sent verbatim).
+## First setup
 
-## Response contract
+A new install has one **Proactive check** job, turned off. To turn it on:
 
-- If nothing needs attention, reply with **`HEARTBEAT_OK`**.
-- During heartbeat runs, OpenClaw treats `HEARTBEAT_OK` as an ack when it appears
-  at the **start or end** of the reply. The token is stripped and the reply is
-  dropped if the remaining content is **≤ `ackMaxChars`** (default: 300).
-- If `HEARTBEAT_OK` appears in the **middle** of a reply, it is not treated
-  specially.
-- For alerts, **do not** include `HEARTBEAT_OK`; return only the alert text.
-
-Outside heartbeats, stray `HEARTBEAT_OK` at the start/end of a message is stripped
-and logged; a message that is only `HEARTBEAT_OK` is dropped.
-
-## Config
-
-```json5
-{
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",           // default: 30m (0m disables)
-        model: "anthropic/claude-opus-4-5",
-        includeReasoning: false, // default: false (deliver separate Reasoning: message when available)
-        target: "last",         // last | none | <channel id> (core or plugin, e.g. "bluebubbles")
-        to: "+15551234567",     // optional channel-specific override
-        prompt: "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
-        ackMaxChars: 300         // max chars allowed after HEARTBEAT_OK
-      }
-    }
-  }
-}
+```bash
+openclaw automations list --all
+openclaw automations enable <job-id>
 ```
 
-### Scope and precedence
+It runs every 30 minutes by default in the agent's main conversation, waits until the agent is idle, and sends results to the owner's DM. Other agents need their own jobs. It skips a run when its notes are empty.
 
-- `agents.defaults.heartbeat` sets global heartbeat behavior.
-- `agents.list[].heartbeat` merges on top; if any agent has a `heartbeat` block, **only those agents** run heartbeats.
-- `channels.defaults.heartbeat` sets visibility defaults for all channels.
-- `channels.<channel>.heartbeat` overrides channel defaults.
-- `channels.<channel>.accounts.<id>.heartbeat` (multi-account channels) overrides per-channel settings.
+The job uses this prompt until you change its message:
 
-### Per-agent heartbeats
-
-If any `agents.list[]` entry includes a `heartbeat` block, **only those agents**
-run heartbeats. The per-agent block merges on top of `agents.defaults.heartbeat`
-(so you can set shared defaults once and override per agent).
-
-Example: two agents, only the second agent runs heartbeats.
-
-```json5
-{
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        target: "last"
-      }
-    },
-    list: [
-      { id: "main", default: true },
-      {
-        id: "ops",
-        heartbeat: {
-          every: "1h",
-          target: "whatsapp",
-          to: "+15551234567",
-          prompt: "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK."
-        }
-      }
-    ]
-  }
-}
+```text
+Review your automation scratch checklist and relevant session context. Do not infer or repeat old tasks from prior conversations. Take useful action only when needed. Use NO_REPLY when there is nothing to tell the user.
 ```
 
-### Field notes
+## Configure scheduled checks
 
-- `every`: heartbeat interval (duration string; default unit = minutes).
-- `model`: optional model override for heartbeat runs (`provider/model`).
-- `includeReasoning`: when enabled, also deliver the separate `Reasoning:` message when available (same shape as `/reasoning on`).
-- `session`: optional session key for heartbeat runs.
-  - `main` (default): agent main session.
-  - Explicit session key (copy from `openclaw sessions --json` or the [sessions CLI](/cli/sessions)).
-  - Session key formats: see [Sessions](/concepts/session) and [Groups](/concepts/groups).
-- `target`:
-  - `last` (default): deliver to the last used external channel.
-  - explicit channel: `whatsapp` / `telegram` / `discord` / `googlechat` / `slack` / `msteams` / `signal` / `imessage`.
-  - `none`: run the heartbeat but **do not deliver** externally.
-- `to`: optional recipient override (channel-specific id, e.g. E.164 for WhatsApp or a Telegram chat id).
-- `prompt`: overrides the default prompt body (not merged).
-- `ackMaxChars`: max chars allowed after `HEARTBEAT_OK` before delivery.
-
-## Delivery behavior
-
-- Heartbeats run in the agent’s main session by default (`agent:<id>:<mainKey>`),
-  or `global` when `session.scope = "global"`. Set `session` to override to a
-  specific channel session (Discord/WhatsApp/etc.).
-- `session` only affects the run context; delivery is controlled by `target` and `to`.
-- To deliver to a specific channel/recipient, set `target` + `to`. With
-  `target: "last"`, delivery uses the last external channel for that session.
-- If the main queue is busy, the heartbeat is skipped and retried later.
-- If `target` resolves to no external destination, the run still happens but no
-  outbound message is sent.
-- Heartbeat-only replies do **not** keep the session alive; the last `updatedAt`
-  is restored so idle expiry behaves normally.
-
-## Visibility controls
-
-By default, `HEARTBEAT_OK` acknowledgments are suppressed while alert content is
-delivered. You can adjust this per channel or per account:
-
-```yaml
-channels:
-  defaults:
-    heartbeat:
-      showOk: false      # Hide HEARTBEAT_OK (default)
-      showAlerts: true   # Show alert messages (default)
-      useIndicator: true # Emit indicator events (default)
-  telegram:
-    heartbeat:
-      showOk: true       # Show OK acknowledgments on Telegram
-  whatsapp:
-    accounts:
-      work:
-        heartbeat:
-          showAlerts: false # Suppress alert delivery for this account
+```bash
+openclaw automations show <job-id>
+openclaw automations edit <job-id> --message "Check for newly blocked work. Report only changes that need attention; otherwise reply NO_REPLY."
+openclaw automations disable <job-id>
+openclaw automations remove <job-id>
 ```
 
-Precedence: per-account → per-channel → channel defaults → built-in defaults.
+These job settings are useful for periodic checks:
 
-### What each flag does
+| Setting                      | Effect                                                        |
+| ---------------------------- | ------------------------------------------------------------- |
+| `activeHours`                | Runs only in a time window, in the time zone you set.         |
+| `idleOnly`                   | Waits until the agent has no other work.                      |
+| `delivery.target: "owner"`   | Sends to the owner's DM, never to a group.                    |
+| `delivery.directPolicy`      | Allows or blocks DM delivery.                                 |
+| `payload.includeReasoning`   | Includes the model's reasoning in the message when available. |
+| `payload.skipIfScratchEmpty` | Skips the run when the scratch exists but is empty.           |
 
-- `showOk`: sends a `HEARTBEAT_OK` acknowledgment when the model returns an OK-only reply.
-- `showAlerts`: sends the alert content when the model returns a non-OK reply.
-- `useIndicator`: emits indicator events for UI status surfaces.
+To choose which conversation a job runs in, see [Execution styles](/automation/cron-jobs/payloads#execution-styles).
 
-If **all three** are false, OpenClaw skips the heartbeat run entirely (no model call).
+<a id="monitor-scratch-optional" />
+<a id="schedule-recurring-checks-with-automations" />
+<a id="can-the-agent-update-its-scratch" />
 
-### Per-channel vs per-account examples
+## Monitor scratch
 
-```yaml
-channels:
-  defaults:
-    heartbeat:
-      showOk: false
-      showAlerts: true
-      useIndicator: true
-  slack:
-    heartbeat:
-      showOk: true # all Slack accounts
-    accounts:
-      ops:
-        heartbeat:
-          showAlerts: false # suppress alerts for the ops account only
-  telegram:
-    heartbeat:
-      showOk: true
+Scratch is a short private note attached to a job. The model reads it on every run.
+
+```bash
+openclaw automations scratch <job-id>
+openclaw automations scratch <job-id> --set "Last check found no blocked work."
+openclaw automations scratch <job-id> --unset
 ```
 
-### Common patterns
+- `--set` and `--file` replace all of the text. Add `--expected-revision <n>` to refuse the write if the scratch changed.
+- The agent can also replace the scratch of its own job. Put standing instructions in the prompt (`--message`) so they are not overwritten.
+- Do not put secrets in scratch. The model sees them.
+- Scratch does not schedule work. Create a separate job for each recurring task.
 
-| Goal | Config |
-| --- | --- |
-| Default behavior (silent OKs, alerts on) | *(no config needed)* |
-| Fully silent (no messages, no indicator) | `channels.defaults.heartbeat: { showOk: false, showAlerts: false, useIndicator: false }` |
-| Indicator-only (no messages) | `channels.defaults.heartbeat: { showOk: false, showAlerts: false, useIndicator: true }` |
-| OKs in one channel only | `channels.telegram.heartbeat: { showOk: true }` |
+<a id="response-contract" />
+<a id="cost-awareness" />
+<a id="context-overflow-after-heartbeat" />
 
-## HEARTBEAT.md (optional)
+## Quiet results and run history
 
-If a `HEARTBEAT.md` file exists in the workspace, the default prompt tells the
-agent to read it. Think of it as your “heartbeat checklist”: small, stable, and
-safe to include every 30 minutes.
+A check that returns `NO_REPLY` sends nothing. The agent can record a result without a message through the `record_result` action. See [Job scratch and quiet results](/automation/cron-jobs/payloads#job-scratch-and-quiet-results).
 
-If `HEARTBEAT.md` exists but is effectively empty (only blank lines and markdown
-headers like `# Heading`), OpenClaw skips the heartbeat run to save API calls.
-If the file is missing, the heartbeat still runs and the model decides what to do.
+<a id="manual-wake-on-demand" />
+<a id="immediate-session-events" />
 
-Keep it tiny (short checklist or reminders) to avoid prompt bloat.
+## Immediate follow-ups
 
-Example `HEARTBEAT.md`:
-
-```md
-# Heartbeat checklist
-
-- Quick scan: anything urgent in inboxes?
-- If it’s daytime, do a lightweight check-in if nothing else is pending.
-- If a task is blocked, write down *what is missing* and ask Peter next time.
-```
-
-### Can the agent update HEARTBEAT.md?
-
-Yes — if you ask it to.
-
-`HEARTBEAT.md` is just a normal file in the agent workspace, so you can tell the
-agent (in a normal chat) something like:
-- “Update `HEARTBEAT.md` to add a daily calendar check.”
-- “Rewrite `HEARTBEAT.md` so it’s shorter and focused on inbox follow-ups.”
-
-If you want this to happen proactively, you can also include an explicit line in
-your heartbeat prompt like: “If the checklist becomes stale, update HEARTBEAT.md
-with a better one.”
-
-Safety note: don’t put secrets (API keys, phone numbers, private tokens) into
-`HEARTBEAT.md` — it becomes part of the prompt context.
-
-## Manual wake (on-demand)
-
-You can enqueue a system event and trigger an immediate heartbeat with:
+The agent follows up on finished background commands, blocked tasks, and restarts even when you have no periodic job. To wake it yourself:
 
 ```bash
 openclaw system event --text "Check for urgent follow-ups" --mode now
 ```
 
-If multiple agents have `heartbeat` configured, a manual wake runs each of those
-agent heartbeats immediately.
+For integrations that use the old controls:
 
-Use `--mode next-heartbeat` to wait for the next scheduled tick.
+- `set-heartbeats` turns the migrated and default jobs on or off, not other automations.
+- `last-heartbeat` still returns the last event.
+- A `next-heartbeat` request without a target joins the session's next scheduled job. It fails if the session has none.
 
-## Reasoning delivery (optional)
+## Related
 
-By default, heartbeats deliver only the final “answer” payload.
-
-If you want transparency, enable:
-- `agents.defaults.heartbeat.includeReasoning: true`
-
-When enabled, heartbeats will also deliver a separate message prefixed
-`Reasoning:` (same shape as `/reasoning on`). This can be useful when the agent
-is managing multiple sessions/codexes and you want to see why it decided to ping
-you — but it can also leak more internal detail than you want. Prefer keeping it
-off in group chats.
-
-## Cost awareness
-
-Heartbeats run full agent turns. Shorter intervals burn more tokens. Keep
-`HEARTBEAT.md` small and consider a cheaper `model` or `target: "none"` if you
-only want internal state updates.
+- [Automation](/automation) — choose scheduled jobs or event-driven work
+- [Automations](/automation/cron-jobs) — job configuration, delivery, and history
+- [Automations CLI](/cli/cron) — inspect and edit jobs and scratch
+- [System CLI](/cli/system) — manual events and compatibility controls
+- [Database schemas](/reference/database-schemas) — upgrade and rollback safety

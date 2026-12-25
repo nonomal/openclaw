@@ -2,67 +2,48 @@
 summary: "WebSocket gateway architecture, components, and client flows"
 read_when:
   - Working on gateway protocol, clients, or transports
+title: "Gateway architecture"
 ---
-# Gateway architecture
-
-Last updated: 2026-01-22
 
 ## Overview
 
-- A single long‑lived **Gateway** owns all messaging surfaces (WhatsApp via
-  Baileys, Telegram via grammY, Slack, Discord, Signal, iMessage, WebChat).
-- Control-plane clients (macOS app, CLI, web UI, automations) connect to the
-  Gateway over **WebSocket** on the configured bind host (default
-  `127.0.0.1:18789`).
-- **Nodes** (macOS/iOS/Android/headless) also connect over **WebSocket**, but
-  declare `role: node` with explicit caps/commands.
-- One Gateway per host; it is the only place that opens a WhatsApp session.
-- A **canvas host** (default `18793`) serves agent‑editable HTML and A2UI.
+One long-running **Gateway** per host connects to all your channels, such as
+Discord, iMessage, Signal, Slack, Telegram, WebChat, and WhatsApp. Everything else
+connects to it over **WebSocket**, by default at `127.0.0.1:18789`.
 
 ## Components and flows
 
-### Gateway (daemon)
-- Maintains provider connections.
-- Exposes a typed WS API (requests, responses, server‑push events).
-- Validates inbound frames against JSON Schema.
-- Emits events like `agent`, `chat`, `presence`, `health`, `heartbeat`, `cron`.
+<a id="gateway-daemon" />
+<a id="clients-mac-app-cli-web-admin" />
+<a id="nodes-macos-ios-android-headless" />
+<a id="webchat" />
 
-### Clients (mac app / CLI / web admin)
-- One WS connection per client.
-- Send requests (`health`, `status`, `send`, `agent`, `system-presence`).
-- Subscribe to events (`tick`, `agent`, `presence`, `shutdown`).
-
-### Nodes (macOS / iOS / Android / headless)
-- Connect to the **same WS server** with `role: node`.
-- Provide a device identity in `connect`; pairing is **device‑based** (role `node`) and
-  approval lives in the device pairing store.
-- Expose commands like `canvas.*`, `camera.*`, `screen.record`, `location.get`.
-
-Protocol details:
-- [Gateway protocol](/gateway/protocol)
-
-### WebChat
-- Static UI that uses the Gateway WS API for chat history and sends.
-- In remote setups, connects through the same SSH/Tailscale tunnel as other
-  clients.
+| Component   | What it does                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gateway** | Keeps channel and provider connections open. Answers requests and sends events such as `agent`, `chat`, `presence`, `health`, `heartbeat`, and `cron`. Serves hosted widgets at `/__openclaw__/canvas/` on the same port. |
+| **Clients** | The macOS app, CLI, web UI, and automations. They send requests such as `health`, `status`, `send`, `agent`, and `system-presence`, and receive events such as `tick`, `agent`, `presence`, and `shutdown`.               |
+| **Nodes**   | macOS, iOS, Android, or headless devices that connect with `role: node`. They offer commands such as `camera.*`, `screen.record`, and `location.get`. The macOS app also offers `canvas.*`.                               |
+| **WebChat** | A web UI that reads history and sends messages through the Gateway.                                                                                                                                                       |
 
 ## Connection lifecycle (single client)
 
-```
-Client                    Gateway
-  |                          |
-  |---- req:connect -------->|
-  |<------ res (ok) ---------|   (or res error + close)
-  |   (payload=hello-ok carries snapshot: presence + health)
-  |                          |
-  |<------ event:presence ---|
-  |<------ event:tick -------|
-  |                          |
-  |------- req:agent ------->|
-  |<------ res:agent --------|   (ack: {runId,status:"accepted"})
-  |<------ event:agent ------|   (streaming)
-  |<------ res:agent --------|   (final: {runId,status,summary})
-  |                          |
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Gateway
+
+    Client->>Gateway: req:connect
+    Gateway-->>Client: res (ok)
+    Note right of Gateway: or res error + close
+    Note left of Client: payload=hello-ok<br>snapshot: presence + health
+
+    Gateway-->>Client: event:presence
+    Gateway-->>Client: event:tick
+
+    Client->>Gateway: req:agent
+    Gateway-->>Client: res:agent<br>ack {runId, status:"accepted"}
+    Gateway-->>Client: event:agent<br>(streaming)
+    Gateway-->>Client: res:agent<br>final {runId, status, summary}
 ```
 
 ## Wire protocol (summary)
@@ -72,40 +53,45 @@ Client                    Gateway
 - After handshake:
   - Requests: `{type:"req", id, method, params}` → `{type:"res", id, ok, payload|error}`
   - Events: `{type:"event", event, payload, seq?, stateVersion?}`
-- If `OPENCLAW_GATEWAY_TOKEN` (or `--token`) is set, `connect.params.auth.token`
-  must match or the socket closes.
-- Idempotency keys are required for side‑effecting methods (`send`, `agent`) to
-  safely retry; the server keeps a short‑lived dedupe cache.
+- `hello-ok.features.methods` and `events` do not list every method you can call.
+- `send` and `agent` require an idempotency key, so that a retry does not send or
+  run twice.
 - Nodes must include `role: "node"` plus caps/commands/permissions in `connect`.
+- Events are not replayed. After a gap, refresh the state you need.
 
-## Pairing + local trust
+Authentication depends on `gateway.auth.mode`:
 
-- All WS clients (operators + nodes) include a **device identity** on `connect`.
-- New device IDs require pairing approval; the Gateway issues a **device token**
-  for subsequent connects.
-- **Local** connects (loopback or the gateway host’s own tailnet address) can be
-  auto‑approved to keep same‑host UX smooth.
-- **Non‑local** connects must sign the `connect.challenge` nonce and require
-  explicit approval.
-- Gateway auth (`gateway.auth.*`) still applies to **all** connections, local or
-  remote.
+- **Token or password**: send the secret in `connect.params.auth.token` or
+  `connect.params.auth.password`. Either field works.
+- **`trusted-proxy`**, or Tailscale Serve with
+  `gateway.auth.allowTailscale: true`: the request headers identify the user.
+- **`none`**: no shared secret. Do not use this on a public or untrusted network.
 
-Details: [Gateway protocol](/gateway/protocol), [Pairing](/start/pairing),
+## Pairing and local trust
+
+- Every client and node sends a **device identity** when it connects.
+- A new device needs pairing approval. The Gateway then gives it a **device token**
+  for later connections.
+- Direct loopback connections can be approved automatically. Tailnet and LAN
+  connections need explicit approval, even from the same host.
+- Every connection must sign the `connect.challenge` nonce. If a paired device's
+  `platform` or `deviceFamily` changes, it must be paired again.
+- Gateway auth (`gateway.auth.*`) applies to **all** connections, local or remote.
+
+Details: [Gateway protocol](/gateway/protocol), [Pairing](/channels/pairing),
 [Security](/gateway/security).
 
-## Protocol typing and codegen
-
-- TypeBox schemas define the protocol.
-- JSON Schema is generated from those schemas.
-- Swift models are generated from the JSON Schema.
+<a id="protocol-typing-and-codegen" />
 
 ## Remote access
 
 - Preferred: Tailscale or VPN.
 - Alternative: SSH tunnel
+
   ```bash
-  ssh -N -L 18789:127.0.0.1:18789 user@host
+  ssh -N -L 18789:127.0.0.1:18789 user@gateway-host
   ```
+
 - The same handshake + auth token apply over the tunnel.
 - TLS + optional pinning can be enabled for WS in remote setups.
 
@@ -113,10 +99,25 @@ Details: [Gateway protocol](/gateway/protocol), [Pairing](/start/pairing),
 
 - Start: `openclaw gateway` (foreground, logs to stdout).
 - Health: `health` over WS (also included in `hello-ok`).
-- Supervision: launchd/systemd for auto‑restart.
+- Supervision: launchd/systemd for auto-restart.
+
+### Timed work and shutdown
+
+If the machine sleeps, work that came due runs once after it wakes. Missed repeats
+are not run again one by one.
+
+Plugins schedule work through the Gateway. See
+[Service scheduling](/plugins/sdk-runtime/gateway-and-nodes#service-scheduling).
 
 ## Invariants
 
-- Exactly one Gateway controls a single Baileys session per host.
-- Handshake is mandatory; any non‑JSON or non‑connect first frame is a hard close.
-- Events are not replayed; clients must refresh on gaps.
+- Only one Gateway per host can use a WhatsApp session.
+- If the first frame is not a valid JSON `connect`, the Gateway closes the connection.
+
+## Related
+
+- [Agent Loop](/concepts/agent-loop) — detailed agent execution cycle
+- [Gateway Protocol](/gateway/protocol) — WebSocket protocol contract
+- [Queue](/concepts/queue) — command queue and concurrency
+- [Security](/gateway/security) — trust model and hardening
+- [Network](/network) — the hub for how OpenClaw connects, pairs, and secures devices across localhost, LAN, and tailnet

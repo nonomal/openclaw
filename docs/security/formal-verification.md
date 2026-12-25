@@ -1,160 +1,62 @@
 ---
-title: Formal Verification (Security Models)
-summary: Machine-checked security models for OpenClaw’s highest-risk paths.
+summary: What OpenClaw's machine-checked security models claim, and their limits.
+title: Formal verification (security models)
+read_when:
+  - Reviewing formal security model guarantees or limits
+  - Checking which security behaviors have a formal model
 permalink: /security/formal-verification/
 ---
 
-# Formal Verification (Security Models)
+OpenClaw has formal security models (TLA+/TLC) for its highest-risk paths: authorization, session isolation, tool gating, and exposure through misconfiguration. Each model checks that a path enforces its intended policy under stated assumptions.
 
-This page tracks OpenClaw’s **formal security models** (TLA+/TLC today; more as needed).
+This is **not** a proof that OpenClaw is secure. The models do not verify the TypeScript implementation.
 
-> Note: some older links may refer to the previous project name.
+<Note>
+The models repository, `vignesh07/openclaw-formal-models`, is not publicly reachable, so you cannot reproduce the results today. Ask in the OpenClaw maintainer channels for its current location.
+</Note>
 
-**Goal (north star):** provide a machine-checked argument that OpenClaw enforces its
-intended security policy (authorization, session isolation, tool gating, and
-misconfiguration safety), under explicit assumptions.
+<a id="what-this-is" />
+<a id="where-the-models-live" />
+<a id="reproducing-results" />
 
-**What this is (today):** an executable, attacker-driven **security regression suite**:
-- Each claim has a runnable model-check over a finite state space.
-- Many claims have a paired **negative model** that produces a counterexample trace for a realistic bug class.
+## Caveats
 
-**What this is not (yet):** a proof that “OpenClaw is secure in all respects” or that the full TypeScript implementation is correct.
+- The code can drift from the models.
+- Results are limited to the states that TLC explores.
+- Some claims assume a correct deployment and correct configuration.
 
-## Where the models live
+<a id="claims-and-targets" />
+<a id="gateway-exposure-and-open-gateway-misconfiguration" />
+<a id="node-exec-pipeline-highest-risk-capability" />
+<a id="pairing-store-dm-gating" />
+<a id="ingress-gating-mentions-and-control-command-bypass" />
+<a id="routing-and-session-key-isolation" />
+<a id="v1++-models-concurrency-retries-trace-correctness" />
+<a id="pairing-store-concurrency-and-idempotency" />
+<a id="pairing-store-concurrency-and-duplicate-prevention" />
+<a id="ingress-trace-correlation-and-idempotency" />
+<a id="ingress-trace-correlation-and-duplicate-prevention" />
+<a id="routing-dmscope-precedence-and-identitylinks" />
 
-Models are maintained in a separate repo: [vignesh07/openclaw-formal-models](https://github.com/vignesh07/openclaw-formal-models).
+## Claims
 
-## Important caveats
+Many claims also have a negative model, which shows that the check fails when the protection is removed.
 
-- These are **models**, not the full TypeScript implementation. Drift between model and code is possible.
-- Results are bounded by the state space explored by TLC; “green” does not imply security beyond the modeled assumptions and bounds.
-- Some claims rely on explicit environmental assumptions (e.g., correct deployment, correct configuration inputs).
+| Area                     | Claim                                                                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gateway exposure         | Binding beyond loopback without auth can allow remote compromise. A token or password blocks unauthenticated attackers.                                                |
+| Node exec                | `exec host=node` requires an allowlisted and declared command, plus live approval when configured. Approvals cannot be replayed.                                       |
+| Pairing requests         | Requests respect their expiry and the pending-request cap. Overlapping or repeated requests cannot exceed the cap or create duplicates.                                |
+| Mention gating           | In groups that require a mention, an unauthorized control command cannot bypass that requirement.                                                                      |
+| Session isolation        | DMs from different people do not share a session unless you link or configure them to.                                                                                 |
+| Incoming provider events | Provider retries are not processed twice. When one event becomes several messages, each keeps the same trace identity.                                                 |
+| `dmScope`                | `main` shares one session across DMs. `per-peer`, `per-channel-peer`, and `per-account-channel-peer` keep DMs separate. Channel overrides win over the global setting. |
+| `identityLinks`          | Sessions merge only inside an explicitly linked group.                                                                                                                 |
 
-## Reproducing results
+If several people message your agent, choose an isolating `dmScope`. See [Session management](/concepts/session).
 
-Today, results are reproduced by cloning the models repo locally and running TLC (see below). A future iteration could offer:
-- CI-run models with public artifacts (counterexample traces, run logs)
-- a hosted “run this model” workflow for small, bounded checks
+## Related
 
-Getting started:
-
-```bash
-git clone https://github.com/vignesh07/openclaw-formal-models
-cd openclaw-formal-models
-
-# Java 11+ required (TLC runs on the JVM).
-# The repo vendors a pinned `tla2tools.jar` (TLA+ tools) and provides `bin/tlc` + Make targets.
-
-make <target>
-```
-
-### Gateway exposure and open gateway misconfiguration
-
-**Claim:** binding beyond loopback without auth can make remote compromise possible / increases exposure; token/password blocks unauth attackers (per the model assumptions).
-
-- Green runs:
-  - `make gateway-exposure-v2`
-  - `make gateway-exposure-v2-protected`
-- Red (expected):
-  - `make gateway-exposure-v2-negative`
-
-See also: `docs/gateway-exposure-matrix.md` in the models repo.
-
-### Nodes.run pipeline (highest-risk capability)
-
-**Claim:** `nodes.run` requires (a) node command allowlist plus declared commands and (b) live approval when configured; approvals are tokenized to prevent replay (in the model).
-
-- Green runs:
-  - `make nodes-pipeline`
-  - `make approvals-token`
-- Red (expected):
-  - `make nodes-pipeline-negative`
-  - `make approvals-token-negative`
-
-### Pairing store (DM gating)
-
-**Claim:** pairing requests respect TTL and pending-request caps.
-
-- Green runs:
-  - `make pairing`
-  - `make pairing-cap`
-- Red (expected):
-  - `make pairing-negative`
-  - `make pairing-cap-negative`
-
-### Ingress gating (mentions + control-command bypass)
-
-**Claim:** in group contexts requiring mention, an unauthorized “control command” cannot bypass mention gating.
-
-- Green:
-  - `make ingress-gating`
-- Red (expected):
-  - `make ingress-gating-negative`
-
-### Routing/session-key isolation
-
-**Claim:** DMs from distinct peers do not collapse into the same session unless explicitly linked/configured.
-
-- Green:
-  - `make routing-isolation`
-- Red (expected):
-  - `make routing-isolation-negative`
-
-
-## v1++: additional bounded models (concurrency, retries, trace correctness)
-
-These are follow-on models that tighten fidelity around real-world failure modes (non-atomic updates, retries, and message fan-out).
-
-### Pairing store concurrency / idempotency
-
-**Claim:** a pairing store should enforce `MaxPending` and idempotency even under interleavings (i.e., “check-then-write” must be atomic / locked; refresh shouldn’t create duplicates).
-
-What it means:
-- Under concurrent requests, you can’t exceed `MaxPending` for a channel.
-- Repeated requests/refreshes for the same `(channel, sender)` should not create duplicate live pending rows.
-
-- Green runs:
-  - `make pairing-race` (atomic/locked cap check)
-  - `make pairing-idempotency`
-  - `make pairing-refresh`
-  - `make pairing-refresh-race`
-- Red (expected):
-  - `make pairing-race-negative` (non-atomic begin/commit cap race)
-  - `make pairing-idempotency-negative`
-  - `make pairing-refresh-negative`
-  - `make pairing-refresh-race-negative`
-
-### Ingress trace correlation / idempotency
-
-**Claim:** ingestion should preserve trace correlation across fan-out and be idempotent under provider retries.
-
-What it means:
-- When one external event becomes multiple internal messages, every part keeps the same trace/event identity.
-- Retries do not result in double-processing.
-- If provider event IDs are missing, dedupe falls back to a safe key (e.g., trace ID) to avoid dropping distinct events.
-
-- Green:
-  - `make ingress-trace`
-  - `make ingress-trace2`
-  - `make ingress-idempotency`
-  - `make ingress-dedupe-fallback`
-- Red (expected):
-  - `make ingress-trace-negative`
-  - `make ingress-trace2-negative`
-  - `make ingress-idempotency-negative`
-  - `make ingress-dedupe-fallback-negative`
-
-### Routing dmScope precedence + identityLinks
-
-**Claim:** routing must keep DM sessions isolated by default, and only collapse sessions when explicitly configured (channel precedence + identity links).
-
-What it means:
-- Channel-specific dmScope overrides must win over global defaults.
-- identityLinks should collapse only within explicit linked groups, not across unrelated peers.
-
-- Green:
-  - `make routing-precedence`
-  - `make routing-identitylinks`
-- Red (expected):
-  - `make routing-precedence-negative`
-  - `make routing-identitylinks-negative`
+- [Threat model](/security/THREAT-MODEL-ATLAS)
+- [Contributing to the threat model](/security/CONTRIBUTING-THREAT-MODEL)
+- [Incident response](/security/incident-response)
